@@ -1,0 +1,110 @@
+﻿using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Linq;
+using System.Management;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+public sealed class Sample {
+    public string sensorStatus {get;set;}
+    public long sensorUtc {get;set;}
+    public long utc {get;set;}
+    public Dictionary<string,double> metrics {get;set;}
+}
+internal static class Recorder {
+    internal static readonly string DefaultRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"WhereError","Data");
+    internal static readonly Encoding Utf8=new UTF8Encoding(false);
+    internal static DateTime Boot(){
+        var times=new long[6];
+        int returned;
+        if(NtQuerySystemInformation(3,times,times.Length*8,out returned)!=0 || times[0]<=0)
+            throw new IOException("无法读取 Windows 启动时间。");
+        return DateTime.FromFileTimeUtc(times[0]);
+    }
+    [System.Runtime.InteropServices.DllImport("ntdll")]
+    static extern int NtQuerySystemInformation(int kind,[System.Runtime.InteropServices.Out] long[] buffer,int size,out int returned);
+    internal static readonly ManualResetEvent Shutdown=new ManualResetEvent(false);
+    internal static string Encode(Sample s){
+        string json=new JavaScriptSerializer().Serialize(s);
+        using(var sha=SHA256.Create())return Convert.ToBase64String(sha.ComputeHash(Utf8.GetBytes(json)))+" "+json;
+    }
+    internal static Sample Decode(string line){
+        if(line.Length<46 || line[44]!=' ')return null;
+        string json=line.Substring(45);
+        using(var sha=SHA256.Create())if(Convert.ToBase64String(sha.ComputeHash(Utf8.GetBytes(json)))!=line.Substring(0,44))return null;
+        return new JavaScriptSerializer().Deserialize<Sample>(json);
+    }
+    internal static string BootKey(DateTime boot){return boot.ToString("yyyyMMddTHHmmss",System.Globalization.CultureInfo.InvariantCulture);}
+    static void WriteQueue(string dir,BlockingCollection<Sample> queue){
+        FileStream file=null;
+        var clock=new Stopwatch();
+        try{
+            while(!queue.IsCompleted){
+                Sample s;
+                int wait=clock.IsRunning ? Math.Max(0,3000-(int)Math.Min(3000,clock.ElapsedMilliseconds)) : Timeout.Infinite;
+                if(queue.TryTake(out s,wait)){
+                    if(file==null || file.Length>=1024*1024){
+                        if(file!=null){file.Flush(true);file.Dispose();}
+                        string path=Path.Combine(dir,s.utc.ToString("D19")+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+".log");
+                        file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read);
+                        foreach(var old in Directory.GetFiles(dir,"*.log").OrderByDescending(x=>x).Skip(8))File.Delete(old);
+                    }
+                    var bytes=Utf8.GetBytes(Encode(s)+"\n");file.Write(bytes,0,bytes.Length);if(!clock.IsRunning)clock.Start();
+                }
+                if(file!=null && clock.ElapsedMilliseconds>=3000){
+                    file.Flush(true);clock.Reset();
+                }
+            }
+        }finally{if(file!=null)using(file)file.Flush(true);}
+    }
+
+    internal static int Run(string[] args){
+        try{
+            if(args.Length<1 || !new[]{"record","analyze","status","probe"}.Contains(args[0])){
+                Console.WriteLine("WhereError record|analyze|status|probe [data-directory]");return 2;
+            }
+            if(args[0]=="probe"){
+                Hardware.Sample(new Dictionary<string,double>());Thread.Sleep(200);
+                var data=new Dictionary<string,double>();Hardware.Sample(data);
+                Console.WriteLine(new JavaScriptSerializer().Serialize(data));return 0;
+            }
+            string root=args.Length>1?Path.GetFullPath(args[1]):DefaultRoot;
+            if(args[0]=="status"){
+                Console.WriteLine(root);
+                if(Directory.Exists(root))foreach(var f in Directory.GetFiles(root,"*.*",SearchOption.AllDirectories).OrderByDescending(File.GetLastWriteTimeUtc).Take(10))Console.WriteLine(File.GetLastWriteTime(f)+" "+f);
+                return 0;
+            }
+            DateTime boot=Boot();
+            if(args[0]=="analyze"){Analysis.Run(root,boot);return 0;}
+            Directory.CreateDirectory(root);
+            using(var single=new FileStream(Path.Combine(root,"recorder.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+            
+            using(var queue=new BlockingCollection<Sample>(32)){
+                var dir=Directory.CreateDirectory(Path.Combine(root,"sessions",BootKey(boot))).FullName;
+                Analysis.Schedule(root,boot);
+
+                var writer=new Thread(()=>WriteQueue(dir,queue)){Name="Journal writer"};writer.Start();
+                if(Environment.UserInteractive)Console.CancelKeyPress+=(o,e)=>{e.Cancel=true;Shutdown.Set();};
+                try{
+                    DateTime fastUntil=DateTime.MinValue;
+                    do{
+                        var data=new Dictionary<string,double>(); Hardware.Sample(data);
+                        string sensorStatus;long sensorUtc;
+                        bool busy=Hardware.Extra(data,out sensorStatus,out sensorUtc)||data.Any(p=>p.Key.EndsWith("load %") && !p.Key.StartsWith("Memory") && p.Value>=50);
+                        if(busy)fastUntil=DateTime.UtcNow.AddSeconds(10);
+                        queue.TryAdd(new Sample{utc=DateTime.UtcNow.Ticks,metrics=data,sensorStatus=sensorStatus,sensorUtc=sensorUtc});
+                    }while(!Shutdown.WaitOne(DateTime.UtcNow<fastUntil?1000:5000));
+                }finally{queue.CompleteAdding();writer.Join();}
+            }
+            return 0;
+        }catch(Exception e){Console.Error.WriteLine(e.Message);if(args.Length>0 && args[0]=="record"){try{File.WriteAllText(Path.Combine(args.Length>1?args[1]:DefaultRoot,"recorder-error.txt"),DateTime.Now+" "+e);}catch(IOException){}catch(UnauthorizedAccessException){}}return 1;}
+    }
+}
+
+
+

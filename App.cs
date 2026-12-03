@@ -1,0 +1,128 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.ServiceProcess;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+internal sealed class MonitorService : ServiceBase {
+    Thread worker;
+    internal MonitorService(){ServiceName="WhereError";CanShutdown=true;AutoLog=false;}
+    protected override void OnStart(string[] args){
+        Recorder.Shutdown.Reset();
+        worker=new Thread(delegate(){
+            int result=Recorder.Run(new[]{"record"});
+            if(result!=0)Environment.Exit(result);
+        });
+        worker.Start();
+    }
+    protected override void OnStop(){Recorder.Shutdown.Set();if(worker!=null)worker.Join(10000);}
+    protected override void OnShutdown(){OnStop();}
+}
+internal static class App {
+        [System.Runtime.InteropServices.DllImport("user32",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int RegisterWindowMessage(string name);
+    [System.Runtime.InteropServices.DllImport("user32")]
+    static extern bool PostMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
+    internal static readonly int ShowWindowMessage=RegisterWindowMessage("WhereError.ShowDashboard.1");
+    internal const string ServiceName="WhereError";
+    internal static readonly string InstallDir=Path.GetDirectoryName(Recorder.DefaultRoot);
+    internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-2.1");
+    internal static readonly string Installed=Path.Combine(RuntimeDir,"WhereError.exe");
+    internal static bool HasSensors(){
+        using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors"))return k!=null && File.Exists(Path.Combine(RuntimeDir,"setup-complete"));
+    }
+    static void StopService(string name){
+        using(var svc=new ServiceController(name)){
+            if(svc.Status==ServiceControllerStatus.Stopped)return;
+            if(svc.Status!=ServiceControllerStatus.StopPending)svc.Stop();
+            svc.WaitForStatus(ServiceControllerStatus.Stopped,TimeSpan.FromSeconds(25));
+        }
+    }
+    internal static bool Exists(){
+        using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereError"))return k!=null;
+    }
+    internal static bool Automatic(){
+        using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereError"))
+            return k!=null && Convert.ToInt32(k.GetValue("Start"))==2;
+    }
+    static void Sc(string args){
+        var info=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"sc.exe"),args){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true};
+        using(var p=Process.Start(info)){string output=p.StandardOutput.ReadToEnd();p.WaitForExit();if(p.ExitCode!=0)throw new IOException(output);}
+    }
+    static void Configure(string command){
+        if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+            throw new UnauthorizedAccessException("配置系统服务需要管理员权限。");
+        if(command=="enable" || command=="disable"){
+            Sc("config WhereError start= "+(command=="enable"?"auto":"demand"));return;
+        }
+        bool installing=command=="install";
+        if(installing){
+            Directory.CreateDirectory(RuntimeDir);
+            Bundle.PrepareDriver(RuntimeDir);
+            bool resumeRecording=true;
+            if(Exists()){
+                using(var previous=new ServiceController(ServiceName))resumeRecording=previous.Status!=ServiceControllerStatus.Stopped;
+                StopService(ServiceName);
+            }
+            using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors"))
+                if(key!=null)StopService(SensorService.NameOnSystem);
+            Bundle.Extract(RuntimeDir);
+            if(!string.Equals(Application.ExecutablePath,Installed,StringComparison.OrdinalIgnoreCase))File.Copy(Application.ExecutablePath,Installed,true);
+            var dir=Directory.CreateDirectory(Recorder.DefaultRoot);
+            var acl=dir.GetAccessControl();
+            acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalServiceSid,null),FileSystemRights.Modify,InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit,PropagationFlags.None,AccessControlType.Allow));
+            dir.SetAccessControl(acl);
+            string image="\"\\\""+Installed+"\\\" ";
+            using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors")){
+                Sc((k==null?"create ":"config ")+SensorService.NameOnSystem+" binPath= "+image+"sensors\" start= demand obj= LocalSystem");
+            }
+            Sc("failure WhereErrorSensors reset= 86400 actions= restart/10000/restart/60000");
+            if(!Exists())Sc("create WhereError binPath= "+image+"service\" start= auto obj= \"NT AUTHORITY\\LocalService\" depend= WhereErrorSensors DisplayName= \"WhereError Recorder\"");
+            else Sc("config WhereError binPath= "+image+"service\" depend= WhereErrorSensors");
+            Sc("failure WhereError reset= 86400 actions= restart/10000/restart/60000");
+            string shortcut=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),"WhereError.lnk");
+            dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            dynamic link=shell.CreateShortcut(shortcut);link.TargetPath=Installed;link.Save();
+            command=resumeRecording?"start":"installed";
+        }
+        using(var service=new ServiceController(ServiceName)){
+            if(command=="start" && service.Status!=ServiceControllerStatus.Running){service.Start();service.WaitForStatus(ServiceControllerStatus.Running,TimeSpan.FromSeconds(20));}
+            if(installing)File.WriteAllText(Path.Combine(RuntimeDir,"setup-complete"),"2");
+            if(command=="stop" && service.Status!=ServiceControllerStatus.Stopped){service.Stop();service.WaitForStatus(ServiceControllerStatus.Stopped,TimeSpan.FromSeconds(20));}
+            if(command=="stop" && HasSensors())StopService(SensorService.NameOnSystem);
+            if(command=="remove"){
+                if(service.Status!=ServiceControllerStatus.Stopped){service.Stop();service.WaitForStatus(ServiceControllerStatus.Stopped,TimeSpan.FromSeconds(20));}
+                Sc("delete WhereError");
+                using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors"))
+                    if(key!=null){StopService(SensorService.NameOnSystem);Sc("delete WhereErrorSensors");}
+                File.Delete(Path.Combine(RuntimeDir,"setup-complete"));
+                File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),"WhereError.lnk"));
+            }
+        }
+    }
+    [STAThread] static int Main(string[] args){
+        if(args.Length>0){
+            if(args[0]=="sensorprobe")return SensorService.Probe(args.Length>1 && args[1]=="temperatures");
+            if(args[0]=="sensors"){ServiceBase.Run(new SensorService());return 0;}
+            if(args[0]=="service"){ServiceBase.Run(new MonitorService());return 0;}
+            if(args[0]=="settings" && args.Length==2){
+                try{Configure(args[1]);return 0;}catch(Exception e){MessageBox.Show(e.Message,"WhereError",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
+            }
+            return Recorder.Run(args);
+        }
+        Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+        bool first;
+        using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v2.1",out first)){
+            if(!first){PostMessage(new IntPtr(0xffff),ShowWindowMessage,IntPtr.Zero,IntPtr.Zero);return 0;}
+            Application.Run(new Dashboard());
+        }
+        return 0;
+    }
+}
+
+
+

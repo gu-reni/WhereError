@@ -1,0 +1,84 @@
+﻿using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Management;
+using System.Collections.Generic;
+using System.Threading;
+using System.Linq;
+
+internal static class Hardware {
+    [DllImport("kernel32")] static extern bool GetSystemTimes(out long idle,out long kernel,out long user);
+    [StructLayout(LayoutKind.Sequential)] struct Memory {
+        public uint size, load;
+        public ulong total,free,page,pageFree,virt,virtFree,ext;
+    }
+    [DllImport("kernel32")] static extern bool GlobalMemoryStatusEx(ref Memory m);
+    static long oldIdle,oldTotal;
+    internal static void Sample(Dictionary<string,double> data) {
+        long i,k,u;
+        if(GetSystemTimes(out i,out k,out u)) {
+            long total=k+u;
+            if(oldTotal>0 && total>oldTotal) data["CPU load %"]=Math.Round(100.0*(total-oldTotal-i+oldIdle)/(total-oldTotal),1);
+            oldIdle=i; oldTotal=total;
+        }
+        Memory m=new Memory(); m.size=(uint)Marshal.SizeOf(m);
+        if(GlobalMemoryStatusEx(ref m)){
+            data["Memory load %"]=m.load;
+            data["Memory available GiB"]=Math.Round(m.free/1073741824.0,2);
+            data["Memory used GiB"]=Math.Round((m.total-m.free)/1073741824.0,2);
+        }
+        Nvidia.Read(data);
+    }
+    // Read the driver-installed NVML only from trusted installation directories.
+    static class Nvidia {
+        [DllImport("kernel32",CharSet=CharSet.Unicode)] static extern IntPtr LoadLibrary(string path);
+        [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlInit_v2();
+        [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlDeviceGetCount_v2(out uint count);
+        [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlDeviceGetHandleByIndex_v2(uint index,out IntPtr handle);
+        [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlDeviceGetTemperature(IntPtr h,uint sensor,out uint temp);
+        [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlDeviceGetPowerUsage(IntPtr h,out uint power);
+        [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlDeviceGetClockInfo(IntPtr h,uint clock,out uint mhz);
+        [StructLayout(LayoutKind.Sequential)] struct Util {public uint gpu, memory;}
+        [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlDeviceGetUtilizationRates(IntPtr h,out Util util);
+        [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlDeviceGetCurrentClocksThrottleReasons(IntPtr h,out ulong reasons);
+        static bool tried, reasonSupported=true;
+        static SortedDictionary<uint,IntPtr> devices=new SortedDictionary<uint,IntPtr>();
+        internal static void Read(Dictionary<string,double> data) {
+            try {
+                if(!tried) {
+                    tried=true;
+                    var dirs=new[]{Environment.SystemDirectory,Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"NVIDIA Corporation","NVSMI")};
+                    if(!dirs.Any(d=>LoadLibrary(Path.Combine(d,"nvml.dll"))!=IntPtr.Zero) || nvmlInit_v2()!=0) return;
+                    uint count;
+                    if(nvmlDeviceGetCount_v2(out count)==0) for(uint n=0;n<count;n++){IntPtr h;if(nvmlDeviceGetHandleByIndex_v2(n,out h)==0)devices[n]=h;}
+                }
+                foreach(var device in devices){
+                    var h=device.Value; var p="GPU "+device.Key+" "; uint v; Util util;
+                    if(nvmlDeviceGetTemperature(h,0,out v)==0)data[p+"temperature C"]=v;
+                    if(nvmlDeviceGetUtilizationRates(h,out util)==0)data[p+"load %"]=util.gpu;
+                    if(nvmlDeviceGetPowerUsage(h,out v)==0)data[p+"power W"]=v/1000.0;
+                    if(nvmlDeviceGetClockInfo(h,0,out v)==0)data[p+"clock MHz"]=v;
+                    if(reasonSupported)try{ulong r;if(nvmlDeviceGetCurrentClocksThrottleReasons(h,out r)==0)data[p+"thermal limit"]=(r&0x60)!=0?1:0;}catch(EntryPointNotFoundException){reasonSupported=false;}
+                }
+            } catch(EntryPointNotFoundException){devices.Clear();} catch(DllNotFoundException){devices.Clear();}
+        }
+    }
+    static long lastExtra;
+    internal static bool Extra(Dictionary<string,double> values,out string status,out long observed){
+        status=null;observed=0;
+        try{
+            var sample=SensorService.Latest();
+            if(sample==null || DateTime.UtcNow.Ticks-sample.utc>TimeSpan.TicksPerSecond*20){
+                status="等待硬件传感器刷新";return false;
+            }
+            status=sample.sensorStatus;
+            if(sample.utc==lastExtra)return false;
+            observed=lastExtra=sample.utc;
+            foreach(var p in sample.metrics)values[p.Key]=p.Value;
+            return sample.metrics.Any(p=>p.Key.IndexOf("gpu",StringComparison.OrdinalIgnoreCase)>=0 && p.Key.EndsWith(" Load") && p.Value>=50);
+        }catch(FileNotFoundException){status="等待内置传感器服务启动";}
+        catch(UnauthorizedAccessException){status="传感器服务访问被拒绝";}
+        catch(IOException e){status=e.Message;}
+        return false;
+    }
+}

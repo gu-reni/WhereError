@@ -1,0 +1,101 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.MemoryMappedFiles;
+using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.ServiceProcess;
+using System.Threading;
+using LibreHardwareMonitor.Hardware;
+
+internal sealed class SensorService : ServiceBase {
+    internal const string NameOnSystem="WhereErrorSensors";
+    internal const string Channel=@"Global\WhereError.Sensors.v2";
+    internal const int Capacity=512*1024;
+    readonly ManualResetEvent stop=new ManualResetEvent(false);
+    Thread worker;
+
+    internal SensorService(){ServiceName=NameOnSystem;AutoLog=false;CanShutdown=true;}
+    protected override void OnStart(string[] args){
+        stop.Reset();worker=new Thread(Publish){IsBackground=true,Name="Hardware sensors"};worker.Start();
+    }
+    protected override void OnStop(){stop.Set();if(worker!=null)worker.Join(7000);}
+    protected override void OnShutdown(){OnStop();}
+
+    internal static Computer Open(){
+        var computer=new Computer{IsCpuEnabled=true,IsGpuEnabled=true,IsMemoryEnabled=true,
+            IsMotherboardEnabled=true,IsStorageEnabled=true,IsBatteryEnabled=true,IsNetworkEnabled=true};
+        try{computer.Open();return computer;}catch{computer.Close();throw;}
+    }
+    internal static int Probe(bool temperatures){
+        var computer=Open();
+        try{
+            var sample=Capture(computer);
+            if(temperatures){
+                Thread.Sleep(1500);sample=Capture(computer);
+                if(Metrics.Temperature(sample.metrics,true)=="暂无读数")return 3;
+                if(Metrics.Temperature(sample.metrics,false)=="暂无读数")return 4;
+            }
+            Console.WriteLine(Recorder.Encode(sample));return sample.metrics.Count==0?1:0;
+        }
+        finally{computer.Close();}
+    }
+    static void ReadHardware(IHardware hardware,Dictionary<string,double> metrics){
+        hardware.Update();
+        foreach(var sensor in hardware.Sensors){
+            var v=sensor.Value;
+            if(!v.HasValue || float.IsNaN(v.Value) || float.IsInfinity(v.Value))continue;
+            // Some drivers return a zero package/core placeholder when access is unavailable.
+            if(sensor.SensorType==SensorType.Temperature && v.Value==0 &&
+                (hardware.HardwareType==HardwareType.Cpu || hardware.HardwareType.ToString().StartsWith("Gpu")) &&
+                sensor.Name.IndexOf("Distance",StringComparison.OrdinalIgnoreCase)<0)continue;
+            string key=hardware.Name+" | "+sensor.Identifier+" | "+sensor.Name+" "+sensor.SensorType;
+            metrics[key]=Math.Round((double)v.Value,3);
+        }
+        foreach(var sub in hardware.SubHardware)ReadHardware(sub,metrics);
+    }
+    internal static Sample Capture(Computer computer){
+        var metrics=new Dictionary<string,double>();var errors=new List<string>();
+        foreach(var hardware in computer.Hardware){
+            try{ReadHardware(hardware,metrics);}catch(Exception e){errors.Add(hardware.Name+" · "+e.Message);}
+        }
+        return new Sample{utc=DateTime.UtcNow.Ticks,metrics=metrics,sensorStatus=string.Join("；",errors)};
+    }
+    void Publish(){
+        try{
+            var acl=new MemoryMappedFileSecurity();
+            acl.AddAccessRule(new AccessRule<MemoryMappedFileRights>(new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null),MemoryMappedFileRights.FullControl,AccessControlType.Allow));
+            acl.AddAccessRule(new AccessRule<MemoryMappedFileRights>(new SecurityIdentifier(WellKnownSidType.LocalServiceSid,null),MemoryMappedFileRights.Read,AccessControlType.Allow));
+            using(var map=MemoryMappedFile.CreateNew(Channel,Capacity,MemoryMappedFileAccess.ReadWrite,MemoryMappedFileOptions.None,acl,HandleInheritability.None))
+            using(var view=map.CreateViewAccessor()){
+                while(!stop.WaitOne(0)){
+                    Computer computer=null;
+                    try{
+                        computer=Open();
+                        do{Write(view,Capture(computer));}while(!stop.WaitOne(5000));
+                    }catch(Exception e){
+                        Write(view,new Sample{utc=DateTime.UtcNow.Ticks,metrics=new Dictionary<string,double>(),sensorStatus=e.Message});
+                        stop.WaitOne(15000);
+                    }finally{if(computer!=null)computer.Close();}
+                }
+            }
+        }catch(Exception){Environment.Exit(1);}
+    }
+    internal static void Write(MemoryMappedViewAccessor view,Sample sample){
+        byte[] bytes=Recorder.Utf8.GetBytes(Recorder.Encode(sample));
+        if(bytes.Length>Capacity-4)throw new IOException("硬件样本超过容量");
+        view.Write(0,0);view.WriteArray(4,bytes,0,bytes.Length);Thread.MemoryBarrier();view.Write(0,bytes.Length);
+    }
+    internal static Sample Latest(){
+        using(var map=MemoryMappedFile.OpenExisting(Channel,MemoryMappedFileRights.Read))
+        using(var view=map.CreateViewAccessor(0,0,MemoryMappedFileAccess.Read))return Read(view);
+    }
+    internal static Sample Read(MemoryMappedViewAccessor view){
+            int count=view.ReadInt32(0);
+            if(count<=0 || count>Capacity-4)return null;
+            var bytes=new byte[count];view.ReadArray(4,bytes,0,count);
+            return Recorder.Decode(Recorder.Utf8.GetString(bytes));
+    }
+}
+

@@ -1,0 +1,6 @@
+WhereError includes the unmodified .NET Framework binary distribution libraries of LibreHardwareMonitor 0.9.6 (MPL 2.0).
+Source, additional licenses and dependency information: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/v0.9.6
+Release archive SHA256: 086d9f1b5a99e643edc2cfaaac16051685b551e4c5ac0b32a57c58c0e529c001
+Driver installer: official PawnIO Setup 2.2.0 (unmodified), https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0
+Installer SHA256: 1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032
+PawnIO and bundled module sources: https://github.com/namazso/PawnIO and https://github.com/namazso/PawnIO.Modules
