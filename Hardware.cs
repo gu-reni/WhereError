@@ -64,6 +64,7 @@ internal static class Hardware {
         }
     }
     static long lastExtra;
+    internal static volatile TrafficWindow LastTraffic;
     internal static bool Extra(Dictionary<string,double> values,out string status,out long observed){
         status=null;observed=0;
         try{
@@ -72,6 +73,7 @@ internal static class Hardware {
                 status="等待硬件传感器刷新";return false;
             }
             status=sample.sensorStatus;
+            LastTraffic=sample.traffic;
             if(sample.utc==lastExtra)return false;
             observed=lastExtra=sample.utc;
             foreach(var p in sample.metrics)values[p.Key]=p.Value;

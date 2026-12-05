@@ -21,9 +21,11 @@ internal sealed class RunReports {
     DateTime cursor;
     Sample latest;
     Thread worker;
+    readonly NetworkMonitor network;
     internal static volatile bool SystemStopping;
     internal RunReports(string root,DateTime boot){
         this.root=root;this.boot=boot;cursor=boot;
+        network=new NetworkMonitor(root);
         current=Path.Combine(root,CurrentName);
         string key=Recorder.BootKey(boot);
         session=Path.Combine(root,"sessions",key);
@@ -65,10 +67,11 @@ internal sealed class RunReports {
     }
     internal void Start(){
         Initialize();
+        network.Start();
         worker=new Thread(Loop){IsBackground=true,Name="Application reports"};worker.Start();
     }
     internal void Observe(Sample sample){Interlocked.Exchange(ref latest,sample);}
-    internal void Join(){if(worker!=null)worker.Join(4000);}
+    internal void Join(){if(worker!=null)worker.Join(4000);network.Join();}
     void Loop(){
         do{
             try{Refresh(DateTime.UtcNow);}
@@ -184,6 +187,7 @@ internal sealed class RunReports {
         var b=new StringBuilder().AppendLine("WhereError · 当前运行报告").AppendLine(BootPrefix+Recorder.BootKey(boot))
             .AppendLine("本次开机  "+Stamp(boot)).AppendLine("最近更新  "+Stamp(now)).AppendLine(status)
             .AppendLine().AppendLine("最近采样").AppendLine(s==null?"等待采样。":Describe(s))
+            .AppendLine().AppendLine("网络诊断").AppendLine(network.summary)
             .AppendLine().AppendLine("软件和游戏事件（本地时间）");
         if(entries.Count==0)b.AppendLine("目前没有已记录的软件崩溃或无响应事件。");
         foreach(var line in entries.Values)b.AppendLine(line);

@@ -5,6 +5,9 @@ using System.Diagnostics;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
 
 internal static class Replay {
     static void Check(bool yes,string label){if(!yes)throw new Exception(label);Console.WriteLine("PASS "+label);}
@@ -14,6 +17,9 @@ internal static class Replay {
         try{Run(args);return 0;}catch(Exception e){Console.Error.WriteLine(e.GetType().FullName+" "+e.Message);Console.Error.WriteLine(e.StackTrace);return 1;}
     }
     static void Run(string[] args){
+        if(args.Length==1 && args[0]=="network-live"){LiveNetwork();return;}
+        if(args.Length==1 && args[0]=="network-report"){LiveReport();return;}
+        NetworkRules();
         var boot=DateTime.UtcNow;
         const string adapter="AMD Radeon(TM) 610M | /gpu-amd/0/load/3 | ";
         Check(SensorIndex.Category(adapter+"GPU Memory Used SmallData")=="显卡" &&
@@ -62,7 +68,7 @@ internal static class Replay {
         try{
             var running=new RunReports(fixture,before);running.Initialize();
             string current=Path.Combine(fixture,RunReports.CurrentName);
-            Check(File.Exists(current) && !Directory.Exists(Path.Combine(fixture,"reports")),"always-readable report without incidents");
+            Check(File.Exists(current) && RunReports.Read(current).Contains("网络诊断") && !Directory.Exists(Path.Combine(fixture,"reports")),"always-readable report with network section and no incidents");
             s.metrics["Memory load %"]=78;running.Observe(s);
             var crash=new Fact{provider="Application Error",id=1000,time=boot.AddMinutes(-1).AddSeconds(1),record=42,
                 fields=new Dictionary<string,string>{{"AppName","ExampleGame.exe"},{"ModuleName","engine.dll"},{"ExceptionCode","c0000005"}}};
@@ -136,6 +142,85 @@ internal static class Replay {
             }
         }
     }
+    static NetRound[] Rounds(int gw,int a,int b){
+        var last=DateTime.UtcNow;
+        return Enumerable.Range(0,6).Select(i=>new NetRound{at=last.AddSeconds((i-5)*5),hasRoute=true,comparable=true,gateway=gw,first=a,second=b}).ToArray();
+    }
+    static void NetworkRules(){
+        Check(NetworkMonitor.Diagnose(Rounds(3,20,30)).Contains("平稳"),"responsive gateway and internet");
+        Check(NetworkMonitor.Diagnose(Rounds(-1,20,30)).Contains("无法认定"),"silent gateway with healthy internet");
+        Check(NetworkMonitor.Diagnose(Rounds(80,250,280)).Contains("电脑到路由器"),"local segment latency");
+        Check(NetworkMonitor.Diagnose(Rounds(2,250,280)).Contains("上游"),"two degraded internet paths with stable gateway");
+        Check(NetworkMonitor.Diagnose(Rounds(2,250,20)).Contains("单个"),"single degraded target");
+        Check(NetworkMonitor.Diagnose(Rounds(2,-1,-1)).Contains("ICMP"),"unresponsive public targets remain ambiguous");
+        var intermittent=Rounds(4,20,25).Concat(Rounds(4,20,25)).ToArray();
+        intermittent[3].first=intermittent[3].second=intermittent[8].first=intermittent[8].second=-1;
+        Check(NetworkMonitor.Diagnose(intermittent).Contains("间歇性"),"intermittent paired public losses");
+        var adapter=Guid.NewGuid();var at=DateTime.UtcNow;
+        var reset=new Fact{provider="Microsoft-Windows-NDIS",id=10400,time=at.AddSeconds(-15),
+            fields=new Dictionary<string,string>{{"IfGuid",adapter.ToString("B")}}};
+        Check(NetworkMonitor.MatchesReset(reset,adapter,at) && !NetworkMonitor.MatchesReset(reset,Guid.NewGuid(),at) &&
+            !NetworkMonitor.MatchesReset(reset,adapter,at.AddMinutes(3)),"NDIS reset must match interface and time");
+        var rounds=Rounds(3,220,210);var last=rounds.Last();last.comparable=false;
+        Check(NetworkMonitor.Diagnose(rounds).Contains("同一条"),"split routes have no common attribution");
+        last.comparable=true;last.drops=8;
+        Check(NetworkMonitor.Diagnose(rounds).Contains("网卡报告"),"local interface discards");
+        last.hasRoute=false;
+        Check(NetworkMonitor.Diagnose(rounds).Contains("本机连接"),"unavailable route");
+        last.hasRoute=true;last.drops=0;last.up=400000;
+        var w=new TrafficWindow{start=last.at.AddSeconds(-3).Ticks,end=last.at.AddSeconds(1).Ticks,
+            top=new[]{new TrafficRate{pid=1,name="测试应用",up=500000,down=32000}}};
+        Check(NetworkMonitor.Competition(w,rounds).Contains("测试应用"),"overlapping interface traffic and two degraded public paths");
+        last.up=0;
+        Check(NetworkMonitor.Competition(w,rounds)=="","loopback-only traffic cannot implicate an application");
+        last.up=400000;w.start-=TimeSpan.FromMinutes(2).Ticks;w.end-=TimeSpan.FromMinutes(2).Ticks;
+        Check(NetworkMonitor.Competition(w,rounds)=="" && NetworkMonitor.Processes(w,last.at).Contains("等待"),"stale traffic window ignored");
+        using(var map=System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(null,SensorService.Capacity))
+        using(var view=map.CreateViewAccessor()){
+            SensorService.Write(view,new Sample{metrics=new Dictionary<string,double>(),traffic=w});
+            Check(SensorService.Read(view).traffic.top[0].up==500000,"process window crosses sensor channel");
+        }
+    }
+    static void LiveNetwork(){
+        // Exercise both ends locally, without generating public test traffic.
+        using(var done=new ManualResetEvent(false))
+        using(var receiver=new UdpClient(new IPEndPoint(IPAddress.Loopback,0)))
+        using(var sender=new UdpClient()){
+            var endpoint=(IPEndPoint)receiver.Client.LocalEndPoint;
+            var payload=new byte[1200];
+            var generator=new Thread(delegate(){
+                IPEndPoint remote=null;
+                while(!done.WaitOne(2)){
+                    for(int i=0;i<8;i++){sender.Send(payload,payload.Length,endpoint);receiver.Receive(ref remote);}
+                }
+            }){IsBackground=true};
+            generator.Start();
+            try{
+                int pid=Process.GetCurrentProcess().Id;
+                var w=ProcessTraffic.Measure(done,"WhereError.NetworkCheck."+pid);
+                Check(w.top.Any(p=>p.pid==pid && p.up>0 && p.down>0),"live UDP upload and download attributed to test PID");
+            }finally{done.Set();generator.Join(2000);}
+        }
+    }
+    static void LiveReport(){
+        var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WhereError-network-"+Guid.NewGuid())).FullName;
+        var network=new NetworkMonitor(dir);
+        try{
+            network.Start();
+            var path=Path.Combine(dir,NetworkMonitor.ReportName);
+            var wait=Stopwatch.StartNew();
+            string text="";
+            while(wait.Elapsed.TotalSeconds<30){
+                if(File.Exists(path)){
+                    text=RunReports.Read(path);
+                    if(text.Contains("近期分段探测") && !text.Split('\n')[1].Contains("正在建立网络基线"))break;
+                }
+                Thread.Sleep(500);
+            }
+            Check(text.Contains("近期分段探测") && text.Contains("近期时间线") && !text.Contains("暂不可用："),"live route sampling and report file");
+            Console.WriteLine(text.Split('\n')[1]);
+        }finally{Recorder.Shutdown.Set();network.Join();Directory.Delete(dir,true);}
+    }
 }
 
 // Render the release preview with deterministic examples instead of host telemetry.
@@ -153,7 +238,7 @@ internal sealed partial class Dashboard {
             {"Memory load %",48},{"Memory available GiB",16.6}
         };
         sensors.Text="最近采样　12-05 10:30:00";cpuValue.Text="57 °C";gpuValue.Text="49 °C";countValue.Text=values.Count.ToString();
-        SetReadings(values);currentReport.Enabled=true;
+        SetReadings(values);currentReport.Enabled=networkReport.Enabled=true;
         incidents.Items.Clear();incidents.Items.Add("12-05_10-24-16_软件崩溃_ExampleGame.exe");incidents.SelectedIndex=0;
         incidents.Enabled=report.Enabled=true;
         using(var image=new Bitmap(Width,Height)){DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));image.Save(destination);}

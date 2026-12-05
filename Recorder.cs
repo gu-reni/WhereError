@@ -11,6 +11,7 @@ using System.Threading;
 using System.Web.Script.Serialization;
 
 public sealed class Sample {
+    public TrafficWindow traffic {get;set;}
     public string sensorStatus {get;set;}
     public long sensorUtc {get;set;}
     public long utc {get;set;}

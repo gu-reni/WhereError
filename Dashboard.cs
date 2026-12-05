@@ -18,7 +18,8 @@ internal sealed partial class Dashboard : Form {
     readonly TextBox sensorSearch=new TextBox();
     readonly Label matchCount=new Label();
     Dictionary<string,double> sensorValues=new Dictionary<string,double>();
-    readonly Button currentReport=new Button();
+    readonly Button currentReport=new Button(),networkReport=new Button();
+    static string NetworkPath{get{return Path.Combine(Recorder.DefaultRoot,NetworkMonitor.ReportName);}}
     static string CurrentPath{get{return Path.Combine(Recorder.DefaultRoot,RunReports.CurrentName);}}
     string[] reportPaths=new string[0];
     DateTime nextCatalog;
@@ -67,6 +68,7 @@ internal sealed partial class Dashboard : Form {
             ReadLatest();
             if(running && lastReading!=default(DateTime) && DateTime.UtcNow-lastReading>TimeSpan.FromSeconds(30))status.Text="服务运行中 · 等待新采样";
             currentReport.Enabled=File.Exists(CurrentPath);
+            networkReport.Enabled=File.Exists(NetworkPath);
             if(DateTime.UtcNow>=nextCatalog){
                 bool app=category.SelectedIndex==0;
                 string folder=Path.Combine(Recorder.DefaultRoot,"reports");
@@ -184,7 +186,7 @@ internal sealed partial class Dashboard : Form {
                 string contents=box.Text;
                 using(var dialog=new SaveFileDialog{Title="导出报告",Filter="文本报告 (*.txt)|*.txt",DefaultExt="txt",AddExtension=true,
                     OverwritePrompt=true,RestoreDirectory=true,InitialDirectory=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                    FileName=live?RunReports.FileStamp(DateTime.UtcNow)+"_当前运行报告.txt":Path.GetFileName(path)}){
+                    FileName=live?RunReports.FileStamp(DateTime.UtcNow)+"_"+Path.GetFileName(path):Path.GetFileName(path)}){
                     if(dialog.ShowDialog(window)!=DialogResult.OK)return;
                     try{ReportFiles.Export(Recorder.DefaultRoot,dialog.FileName,contents);export.Text="已导出 · 再次导出…";}
                     catch(IOException e){MessageBox.Show(window,e.Message,"导出失败");}

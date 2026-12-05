@@ -14,14 +14,26 @@ internal sealed class SensorService : ServiceBase {
     internal const string Channel=@"Global\WhereError.Sensors.v2";
     internal const int Capacity=512*1024;
     readonly ManualResetEvent stop=new ManualResetEvent(false);
-    Thread worker;
+    Thread worker,rates;
+    volatile TrafficWindow lastTraffic;
 
     internal SensorService(){ServiceName=NameOnSystem;AutoLog=false;CanShutdown=true;}
     protected override void OnStart(string[] args){
         stop.Reset();worker=new Thread(Publish){IsBackground=true,Name="Hardware sensors"};worker.Start();
+        rates=new Thread(MeasureTraffic){IsBackground=true,Name="Network process rates"};rates.Start();
     }
-    protected override void OnStop(){stop.Set();if(worker!=null)worker.Join(7000);}
+    protected override void OnStop(){stop.Set();if(worker!=null)worker.Join(7000);if(rates!=null)rates.Join(5000);}
     protected override void OnShutdown(){OnStop();}
+
+    void MeasureTraffic(){
+        do{
+            try{lastTraffic=ProcessTraffic.Measure(stop,"WhereError.NetworkRates");}
+            catch(Exception e){
+                long now=DateTime.UtcNow.Ticks;
+                lastTraffic=new TrafficWindow{start=now,end=now,status="进程流量统计暂不可用。"+e.Message};
+            }
+        }while(!stop.WaitOne(26000));
+    }
 
     internal static Computer Open(){
         var computer=new Computer{IsCpuEnabled=true,IsGpuEnabled=true,IsMemoryEnabled=true,
@@ -73,9 +85,11 @@ internal sealed class SensorService : ServiceBase {
                     Computer computer=null;
                     try{
                         computer=Open();
-                        do{Write(view,Capture(computer));}while(!stop.WaitOne(5000));
+                        do{
+                            var sample=Capture(computer);sample.traffic=lastTraffic;Write(view,sample);
+                        }while(!stop.WaitOne(5000));
                     }catch(Exception e){
-                        Write(view,new Sample{utc=DateTime.UtcNow.Ticks,metrics=new Dictionary<string,double>(),sensorStatus=e.Message});
+                        Write(view,new Sample{utc=DateTime.UtcNow.Ticks,metrics=new Dictionary<string,double>(),sensorStatus=e.Message,traffic=lastTraffic});
                         stop.WaitOne(15000);
                     }finally{if(computer!=null)computer.Close();}
                 }

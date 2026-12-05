@@ -34,7 +34,7 @@ internal static class App {
     internal static readonly int ShowWindowMessage=RegisterWindowMessage("WhereError.ShowDashboard.1");
     internal const string ServiceName="WhereError";
     internal static readonly string InstallDir=Path.GetDirectoryName(Recorder.DefaultRoot);
-    internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-3.3");
+    internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-3.4");
     internal static readonly string Installed=Path.Combine(RuntimeDir,"WhereError.exe");
     internal static bool HasSensors(){
         using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors"))return k!=null && File.Exists(Path.Combine(RuntimeDir,"setup-complete"));
@@ -124,7 +124,7 @@ internal static class App {
         }
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         bool first;
-        using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v3.3",out first)){
+        using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v3.4",out first)){
             if(!first){PostMessage(new IntPtr(0xffff),ShowWindowMessage,IntPtr.Zero,IntPtr.Zero);return 0;}
             Application.Run(new Dashboard());
         }
