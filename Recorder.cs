@@ -86,6 +86,7 @@ internal static class Recorder {
             
             using(var queue=new BlockingCollection<Sample>(32)){
                 var dir=Directory.CreateDirectory(Path.Combine(root,"sessions",BootKey(boot))).FullName;
+                var reports=new RunReports(root,boot);reports.Start();
                 Analysis.Schedule(root,boot);
 
                 var writer=new Thread(()=>WriteQueue(dir,queue)){Name="Journal writer"};writer.Start();
@@ -97,9 +98,10 @@ internal static class Recorder {
                         string sensorStatus;long sensorUtc;
                         bool busy=Hardware.Extra(data,out sensorStatus,out sensorUtc)||data.Any(p=>p.Key.EndsWith("load %") && !p.Key.StartsWith("Memory") && p.Value>=50);
                         if(busy)fastUntil=DateTime.UtcNow.AddSeconds(10);
-                        queue.TryAdd(new Sample{utc=DateTime.UtcNow.Ticks,metrics=data,sensorStatus=sensorStatus,sensorUtc=sensorUtc});
+                        var sample=new Sample{utc=DateTime.UtcNow.Ticks,metrics=data,sensorStatus=sensorStatus,sensorUtc=sensorUtc};
+                        reports.Observe(sample);queue.TryAdd(sample);
                     }while(!Shutdown.WaitOne(DateTime.UtcNow<fastUntil?1000:5000));
-                }finally{queue.CompleteAdding();writer.Join();}
+                }finally{Shutdown.Set();queue.CompleteAdding();writer.Join();reports.Join();}
             }
             return 0;
         }catch(Exception e){Console.Error.WriteLine(e.Message);if(args.Length>0 && args[0]=="record"){try{File.WriteAllText(Path.Combine(args.Length>1?args[1]:DefaultRoot,"recorder-error.txt"),DateTime.Now+" "+e);}catch(IOException){}catch(UnauthorizedAccessException){}}return 1;}

@@ -9,6 +9,7 @@ using System.Threading;
 using System.Xml.Linq;
 
 internal sealed class Fact {
+    public Dictionary<string,string> fields;
     public string provider,detail;
     public int id;
     public long code;
@@ -18,10 +19,10 @@ internal sealed class Fact {
 }
 internal static class Analysis {
     static string Stamp(DateTime utc){return utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");}
-    static List<Fact> Events(DateTime from,DateTime to,string filter,int limit){
+    internal static List<Fact> Events(DateTime from,DateTime to,string filter,int limit,string channel="System"){
         Func<DateTime,string> iso=t=>t.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ",CultureInfo.InvariantCulture);
         string query="*[System[TimeCreated[@SystemTime >= '"+iso(from)+"' and @SystemTime <= '"+iso(to)+"'] and ("+filter+")]]";
-        var q=new EventLogQuery("System",PathType.LogName,query){ReverseDirection=true};
+        var q=new EventLogQuery(channel,PathType.LogName,query){ReverseDirection=true};
         var result=new List<Fact>();
         using(var reader=new EventLogReader(q)){
             for(int i=0;i<limit;i++)using(var ev=reader.ReadEvent()){
@@ -44,12 +45,24 @@ internal static class Analysis {
                         if(!string.IsNullOrWhiteSpace(description))detail=description.Substring(0,Math.Min(description.Length,1200))+" "+detail;
                     }catch(EventLogException){}
                 }
-                result.Add(new Fact{bootTime=kernelStart,provider=ev.ProviderName,id=ev.Id,time=ev.TimeCreated.Value.ToUniversalTime(),record=ev.RecordId,code=number,detail=detail});
+                var data=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+                for(int n=0;n<fields.Count;n++)data[(string)fields[n].Attribute("Name")??n.ToString()]=fields[n].Value;
+                result.Add(new Fact{fields=data,bootTime=kernelStart,provider=ev.ProviderName,id=ev.Id,time=ev.TimeCreated.Value.ToUniversalTime(),record=ev.RecordId,code=number,detail=detail});
             }
         }
         return result;
     }
     const string Recovery="(Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=41 or EventID=86)) or (Provider[@Name='EventLog'] and EventID=6008) or (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001)";
+    internal static bool Unexpected(List<Fact> recovery,List<Fact> ending){
+        bool crash=recovery.Any(e=>(e.provider=="Microsoft-Windows-Kernel-Power" && (e.id==86 || (e.id==41 && e.code!=0)))
+            || (e.provider=="Microsoft-Windows-WER-SystemErrorReporting" && e.id==1001 && e.code!=0));
+        if(crash)return true;
+        bool unclean=recovery.Any(e=>(e.provider=="Microsoft-Windows-Kernel-Power" && e.id==41) || (e.provider=="EventLog" && e.id==6008));
+        // A request alone may have been cancelled or followed by a hang.
+        var request=ending.FirstOrDefault(e=>e.provider.Equals("User32",StringComparison.OrdinalIgnoreCase) && e.id==1074);
+        bool completed=request!=null && ending.Any(e=>e.provider=="EventLog" && e.id==6006 && e.time>=request.time && e.time-request.time<TimeSpan.FromMinutes(15));
+        return unclean && !completed;
+    }
     internal static string Report(List<Fact> recovery,List<Fact> history,List<Sample> samples,int damaged,DateTime boot){
         var b=new StringBuilder();
         b.AppendLine("WhereError  ·  异常重启分析").AppendLine("本次启动（本地时间） "+Stamp(boot)).AppendLine();
@@ -75,15 +88,18 @@ internal static class Analysis {
             if(!keys.Any(k=>k.EndsWith("temperature C")||k.EndsWith(" Temperature")))b.AppendLine("温度不可用，无法评价过热。");
             var latestValues=recent.SelectMany(s=>s.metrics).GroupBy(p=>p.Key).ToDictionary(g=>g.Key,g=>g.Last().Value);
             b.AppendLine("CPU 温度（最后可用） "+Metrics.Temperature(latestValues,true)+"；GPU 温度（最后可用） "+Metrics.Temperature(latestValues,false));
-            foreach(var key in keys){
-                var readings=recent.Where(s=>s.metrics.ContainsKey(key)).ToList();
-                var end=readings.Last();
-                string peaks=string.Join(" / ",new[]{10,60,300}.Select(seconds=>{
-                    var v=readings.Where(s=>s.utc>=last-seconds*TimeSpan.TicksPerSecond).ToList();
-                    return v.Count==0?"—":v.Max(s=>s.metrics[key]).ToString("0.##");
-                }));
-                b.AppendLine(key+"  末值 "+end.metrics[key].ToString("0.##")+" "+Metrics.Unit(key)+" @ "+Stamp(new DateTime(key.Contains(" | ") && end.sensorUtc>0 ? end.sensorUtc : end.utc,DateTimeKind.Utc))+"  峰值（10/60/300秒） "+peaks);
-                if(key.EndsWith("thermal limit")&&readings.Any(s=>s.metrics[key]==1))b.AppendLine("  已观察到该 GPU 的热限制标志。它与关机的因果关系未确定。");
+            foreach(var section in keys.GroupBy(SensorIndex.Category).OrderBy(g=>Array.IndexOf(SensorIndex.Categories,g.Key))){
+                b.AppendLine().AppendLine("【"+section.Key+" · "+section.Count()+" 项】");
+                foreach(var key in section){
+                    var readings=recent.Where(s=>s.metrics.ContainsKey(key)).ToList();
+                    var end=readings.Last();
+                    string peaks=string.Join(" / ",new[]{10,60,300}.Select(seconds=>{
+                        var v=readings.Where(s=>s.utc>=last-seconds*TimeSpan.TicksPerSecond).ToList();
+                        return v.Count==0?"—":Metrics.Display(key,v.Max(s=>s.metrics[key]));
+                    }));
+                    b.AppendLine(SensorLabels.Name(key)+"  末值 "+Metrics.Display(key,end.metrics[key])+" @ "+Stamp(new DateTime(key.Contains(" | ") && end.sensorUtc>0 ? end.sensorUtc : end.utc,DateTimeKind.Utc))+"  峰值（10/60/300秒） "+peaks);
+                    if(key.EndsWith("thermal limit")&&readings.Any(s=>s.metrics[key]==1))b.AppendLine("  已观察到该 GPU 的热限制标志。它与关机的因果关系未确定。");
+                }
             }
         }
         if(damaged>0)b.AppendLine("已跳过损坏记录 "+damaged);
@@ -93,10 +109,18 @@ internal static class Analysis {
         return b.ToString();
     }
     internal static void Run(string root,DateTime boot){
-        var recovery=Events(boot.AddSeconds(-3),boot.AddMinutes(15),Recovery,100);
+        var recovery=Events(boot,boot.AddMinutes(15),Recovery,100);
         if(recovery.Count==0){Console.WriteLine("未发现本次启动对应的异常重启记录。");return;}
         var starts=Events(boot.AddYears(-1),boot.AddSeconds(-5),"Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=12",1);
-        SaveIncident(root,boot,recovery,starts);
+        var ending=new List<Fact>();
+        if(starts.Count>0){
+            var previous=starts[0].bootTime??starts[0].time;
+            // Only consider a completed shutdown at the end of the same session.
+            var last=Events(previous,boot.AddTicks(-1),"EventRecordID > 0",1).FirstOrDefault();
+            if(last!=null)ending=Events(last.time.AddMinutes(-15)>previous?last.time.AddMinutes(-15):previous,last.time.AddMilliseconds(1),
+                "(Provider[@Name='User32'] and EventID=1074) or (Provider[@Name='EventLog'] and EventID=6006)",10);
+        }
+        if(Unexpected(recovery,ending))SaveIncident(root,boot,recovery,starts);
     }
     internal static void SaveIncident(string root,DateTime boot,List<Fact> recovery,List<Fact> starts,List<Fact> recordedHistory=null){
         string dir=null, sessions=Path.Combine(root,"sessions");
@@ -119,21 +143,39 @@ internal static class Analysis {
         }
         var history=recordedHistory??(starts.Count==0?new List<Fact>():Events(prior,boot.AddSeconds(-3),"Provider[@Name='Microsoft-Windows-WHEA-Logger'] or (Provider[@Name='Display'] and EventID=4101)",100));
         string reports=Directory.CreateDirectory(Path.Combine(root,"reports")).FullName;
-        string path=Path.Combine(reports,Recorder.BootKey(boot)+".txt"), temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        File.WriteAllText(temp,Report(recovery,history,samples,damaged,boot),new UTF8Encoding(true));
-        if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+        string path=Path.Combine(reports,RunReports.FileStamp(boot)+"_启动时发现上次异常中断_整机诊断报告_"+Recorder.BootKey(boot)+".txt");
+        var body=new StringBuilder(Report(recovery,history,samples,damaged,boot));
+        if(dir!=null){
+            string checkpoint=Path.Combine(dir,RunReports.Checkpoint);
+            if(File.Exists(checkpoint))body.AppendLine().AppendLine("—— 上次运行报告快照 ——").AppendLine(RunReports.Read(checkpoint));
+            var savedBoot=DateTime.ParseExact(Path.GetFileName(dir),"yyyyMMddTHHmmss",CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal);
+            if(recordedHistory==null){
+                try{RunReports.RecoverTail(root,savedBoot,boot);}
+                catch(EventLogException){body.AppendLine("上次应用程序日志未能补查。");}
+                catch(UnauthorizedAccessException){body.AppendLine("上次应用程序日志读取权限不足。");}
+            }
+            string apps=Path.Combine(reports,RunReports.AppFolder,Path.GetFileName(dir));
+            if(Directory.Exists(apps)){
+                body.AppendLine().AppendLine("上次会话软件事件索引（含关机前补查）");
+                foreach(var f in Directory.GetFiles(apps,"*.txt").OrderBy(f=>f)){
+                    string summary=ReportFiles.Summary(f);if(summary!=null)body.AppendLine(summary);
+                }
+            }
+        }
+        ReportFiles.Publish(root,path,body.ToString());
         Console.WriteLine(path);
     }
     internal static void Schedule(string root,DateTime boot){
         new Thread(delegate(){
             foreach(int delay in new[]{0,30,120,750}){
-                Thread.Sleep(delay*1000);
+                if(Recorder.Shutdown.WaitOne(delay*1000))return;
                 try{
                     Run(root,boot);
                     File.Delete(Path.Combine(root,"analysis-error.txt"));
                     var sessions=Path.Combine(root,"sessions");
                     foreach(var old in Directory.GetDirectories(sessions).Where(x=>System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(x),@"^\d{8}T\d{6}$")).OrderByDescending(x=>x).Skip(3)){
                         foreach(var f in Directory.GetFiles(old,"*.log"))File.Delete(f);
+                        File.Delete(Path.Combine(old,RunReports.Checkpoint));
                         if(!Directory.EnumerateFileSystemEntries(old).Any())Directory.Delete(old);
                     }
                 }catch(Exception e){File.WriteAllText(Path.Combine(root,"analysis-error.txt"),DateTime.Now+" "+e.Message);}

@@ -1,16 +1,27 @@
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.ServiceProcess;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed partial class Dashboard : Form {
     readonly Label status=new Label(), detail=new Label(), sensors=new Label();
     readonly Button action=new Button(), startup=new Button(), report=new Button();
     readonly ComboBox incidents=new ComboBox();
+    readonly ComboBox category=new ComboBox();
+    readonly ComboBox sensorCategory=new ComboBox();
+    readonly TextBox sensorSearch=new TextBox();
+    readonly Label matchCount=new Label();
+    Dictionary<string,double> sensorValues=new Dictionary<string,double>();
+    readonly Button currentReport=new Button();
+    static string CurrentPath{get{return Path.Combine(Recorder.DefaultRoot,RunReports.CurrentName);}}
+    string[] reportPaths=new string[0];
+    DateTime nextCatalog;
     readonly NotifyIcon tray=new NotifyIcon();
     readonly Timer refresh=new Timer();
     bool busy,running,installed,exit;
@@ -55,11 +66,20 @@ internal sealed partial class Dashboard : Form {
             if(installed && !App.HasSensors())detail.Text="更新桌面程序后可继续使用已有记录和报告。";
             ReadLatest();
             if(running && lastReading!=default(DateTime) && DateTime.UtcNow-lastReading>TimeSpan.FromSeconds(30))status.Text="服务运行中 · 等待新采样";
-            string folder=Path.Combine(Recorder.DefaultRoot,"reports");
-            string[] names=Directory.Exists(folder)?Directory.GetFiles(folder,"*.txt").Select(Path.GetFileNameWithoutExtension).OrderByDescending(x=>x).ToArray():new string[0];
-            if(names.Length==0)names=new[]{"暂无异常重启报告"};
-            if(!incidents.Items.Cast<string>().SequenceEqual(names)){incidents.Items.Clear();incidents.Items.AddRange(names);incidents.SelectedIndex=0;}
-            report.Enabled=incidents.Enabled=Directory.Exists(folder)&&names[0]!="暂无异常重启报告";
+            currentReport.Enabled=File.Exists(CurrentPath);
+            if(DateTime.UtcNow>=nextCatalog){
+                bool app=category.SelectedIndex==0;
+                string folder=Path.Combine(Recorder.DefaultRoot,"reports");
+                if(app)folder=Path.Combine(folder,RunReports.AppFolder);
+                reportPaths=Directory.Exists(folder)?Directory.GetFiles(folder,"*.txt",app?SearchOption.AllDirectories:SearchOption.TopDirectoryOnly).OrderByDescending(p=>Path.GetFileName(p)).ToArray():new string[0];
+                string[] names=reportPaths.Select(Path.GetFileNameWithoutExtension).ToArray();
+                if(names.Length==0)names=new[]{app?"暂无软件故障报告":"暂无整机异常中断报告"};
+                if(!incidents.Items.Cast<string>().SequenceEqual(names)){
+                    string selected=incidents.Text;incidents.Items.Clear();incidents.Items.AddRange(names);
+                    incidents.SelectedIndex=Math.Max(0,Array.IndexOf(names,selected));
+                }
+                report.Enabled=incidents.Enabled=reportPaths.Length>0;nextCatalog=DateTime.UtcNow.AddSeconds(15);
+            }
             var error=Path.Combine(Recorder.DefaultRoot,"analysis-error.txt");
             if(File.Exists(error))detail.Text="系统事件分析遇到问题："+File.ReadAllText(error);
         }catch(Exception e){detail.Text="读取状态失败："+e.Message;}
@@ -68,7 +88,11 @@ internal sealed partial class Dashboard : Form {
         string sessions=Path.Combine(Recorder.DefaultRoot,"sessions");
         string dir=Directory.Exists(sessions)?Directory.GetDirectories(sessions).OrderByDescending(x=>x).FirstOrDefault():null;
         string path=dir==null?null:Directory.GetFiles(dir,"*.log").OrderByDescending(x=>x).FirstOrDefault();
-        if(path==null){sensors.Text="等待第一批采样写入。";return;}
+        if(path==null){
+            sensors.Text="等待第一批采样写入。";
+            if(sensorValues.Count>0){sensorValues.Clear();latestFile=null;RenderReadings();}
+            return;
+        }
         long length=new FileInfo(path).Length;
         if(latestFile==path && latestLength==length)return;
         Sample last=null;
@@ -96,28 +120,104 @@ internal sealed partial class Dashboard : Form {
         sensors.Text="最近采样　"+lastReading.ToLocalTime().ToString("MM-dd HH:mm:ss");
         cpuValue.Text=Metrics.Temperature(values,true);gpuValue.Text=Metrics.Temperature(values,false);countValue.Text=values.Count.ToString();
         if(!string.IsNullOrWhiteSpace(last.sensorStatus))sensors.Text+="\n"+last.sensorStatus;
+        SetReadings(values);
+    }
+    internal void SetReadings(Dictionary<string,double> values){
+        sensorValues=values;RenderReadings();
+    }
+    void RenderReadings(){
+        string scope=sensorCategory.SelectedItem as string;
+        string[] words=sensorSearch.Text.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+        var matches=sensorValues.Keys.Select(k=>new {Key=k,Category=SensorIndex.Category(k),Label=SensorLabels.Name(k)})
+            .Where(s=>(scope=="全部分类" || scope==s.Category) && SensorIndex.Matches(s.Category,s.Label,s.Key,words))
+            .OrderBy(s=>Array.IndexOf(SensorIndex.Categories,s.Category)).ThenBy(s=>s.Key,StringComparer.OrdinalIgnoreCase).ToList();
+        matchCount.Text=matches.Count==0 && sensorValues.Count>0?"没有匹配的指标":matches.Count+" / "+sensorValues.Count+" 项";
+        // Update values in place when the set of visible sensors is unchanged.
+        if(readings.Items.Cast<ListViewItem>().Select(r=>r.Name).SequenceEqual(matches.Select(s=>s.Key))){
+            foreach(ListViewItem row in readings.Items){
+                string value=Metrics.Display(row.Name,sensorValues[row.Name]);
+                if(row.SubItems[1].Text!=value)row.SubItems[1].Text=value;
+            }
+            return;
+        }
         readings.BeginUpdate();
         try{
-            readings.Items.Clear();
-            foreach(var p in values.OrderBy(x=>x.Key)){
-                var parts=p.Key.Split(new[]{" | "},StringSplitOptions.None);
-                string label=parts.Length==3?parts[0]+" · "+parts[2]:p.Key;
-                var row=new ListViewItem(label);if((readings.Items.Count&1)==1)row.BackColor=paper;row.SubItems.Add(p.Value.ToString("0.##")+" "+Metrics.Unit(p.Key));readings.Items.Add(row);
+            string selected=readings.SelectedItems.Count==0?null:readings.SelectedItems[0].Name;
+            readings.Items.Clear();readings.Groups.Clear();
+            foreach(var section in matches.GroupBy(s=>s.Category)){
+                var group=new ListViewGroup(section.Key+"（"+section.Count()+" 项）");readings.Groups.Add(group);
+                foreach(var s in section){
+                    var row=new ListViewItem(s.Label,group){Name=s.Key,ToolTipText=s.Key};
+                    if((readings.Items.Count&1)==1)row.BackColor=paper;
+                    row.SubItems.Add(Metrics.Display(s.Key,sensorValues[s.Key]));readings.Items.Add(row);
+                    if(s.Key==selected)row.Selected=true;
+                }
             }
         }finally{readings.EndUpdate();}
     }
-    void ReadReport(){
-        if(!report.Enabled)return;
+    void ReadReport(string path,bool live){
         try{
-            var window=new Form{BackColor=paper,ForeColor=charcoal,Padding=new Padding(16),AutoScaleMode=AutoScaleMode.Dpi,Text="故障报告 · WhereError",Size=new Size(850,600),StartPosition=FormStartPosition.CenterParent,Icon=Icon};
-            window.Controls.Add(new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,ForeColor=charcoal,Dock=DockStyle.Fill,Font=Font,Text=File.ReadAllText(Path.Combine(Recorder.DefaultRoot,"reports",incidents.Text+".txt"))});
-            var copy=new Button{Text="复制完整报告",Dock=DockStyle.Bottom,Height=38};
-            StyleButton(copy,true);string contents=((TextBox)window.Controls[0]).Text;
+            var window=new Form{BackColor=paper,ForeColor=charcoal,Padding=new Padding(16),AutoScaleMode=AutoScaleMode.Dpi,Text=Path.GetFileNameWithoutExtension(path)+" · WhereError",Size=new Size(850,600),StartPosition=FormStartPosition.CenterParent,Icon=Icon};
+            var box=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,ForeColor=charcoal,Dock=DockStyle.Fill,Font=Font,Text=RunReports.Read(path)};
+            window.Controls.Add(box);
+            if(live){
+                DateTime seen=DateTime.MinValue;
+                var timer=new Timer{Interval=4000};
+                timer.Tick+=(o,e)=>{try{
+                    var changed=File.GetLastWriteTimeUtc(path);if(changed==seen)return;
+                    string content=RunReports.Read(path);
+                    if(box.Text!=content){int pos=box.SelectionStart;box.Text=content;box.SelectionStart=Math.Min(pos,box.TextLength);}
+                    seen=changed;
+                }catch(IOException){}};
+                window.FormClosed+=(o,e)=>timer.Dispose();timer.Start();
+            }
+            var actions=new FlowLayoutPanel{Dock=DockStyle.Bottom,AutoSize=true,WrapContents=true,Padding=new Padding(0,6,0,0)};
+            var copy=new Button{Text="复制完整报告"};
+            StyleButton(copy,true);
             copy.Click+=(sender,evt)=>{
-                try{Clipboard.SetText(contents);copy.Text="已复制";}
+                try{Clipboard.SetText(box.Text);copy.Text="已复制";}
                 catch(System.Runtime.InteropServices.ExternalException){MessageBox.Show("剪贴板正忙，请再试一次。",Text);}
             };
-            window.Controls.Add(copy);
+            actions.Controls.Add(copy);
+            var export=new Button{Text=live?"导出当前快照…":"导出报告…"};StyleButton(export,false);
+            export.Click+=(sender,evt)=>{
+                string contents=box.Text;
+                using(var dialog=new SaveFileDialog{Title="导出报告",Filter="文本报告 (*.txt)|*.txt",DefaultExt="txt",AddExtension=true,
+                    OverwritePrompt=true,RestoreDirectory=true,InitialDirectory=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                    FileName=live?RunReports.FileStamp(DateTime.UtcNow)+"_当前运行报告.txt":Path.GetFileName(path)}){
+                    if(dialog.ShowDialog(window)!=DialogResult.OK)return;
+                    try{ReportFiles.Export(Recorder.DefaultRoot,dialog.FileName,contents);export.Text="已导出 · 再次导出…";}
+                    catch(IOException e){MessageBox.Show(window,e.Message,"导出失败");}
+                    catch(UnauthorizedAccessException e){MessageBox.Show(window,e.Message,"导出失败");}
+                }
+            };
+            actions.Controls.Add(export);
+            if(!live){
+                var delete=new Button{Text="删除报告…"};StyleButton(delete,false);delete.ForeColor=Color.DarkRed;
+                delete.Click+=async (sender,evt)=>{
+                    if(MessageBox.Show(window,"永久删除以下历史报告？\n\n"+Path.GetFileName(path)+"\n\n当前运行时间线和已导出的副本会保留。","删除报告",
+                        MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                    delete.Enabled=false;
+                    try{
+                        string id=ReportFiles.Id(Recorder.DefaultRoot,path);
+                        bool elevate=false;
+                        try{ReportFiles.Delete(Recorder.DefaultRoot,id);}catch(UnauthorizedAccessException){elevate=true;}
+                        if(elevate){
+                            using(var helper=Process.Start(new ProcessStartInfo(Application.ExecutablePath,"delete-report "+id){UseShellExecute=true,Verb="runas"})){
+                                await Task.Run(()=>helper.WaitForExit());
+                                if(helper.ExitCode!=0)return;
+                            }
+                        }
+                        if(!window.IsDisposed)window.Close();
+                        nextCatalog=DateTime.MinValue;if(!IsDisposed)UpdateView();
+                    }catch(Win32Exception e){if(e.NativeErrorCode!=1223)MessageBox.Show(e.Message,"删除失败");}
+                    catch(IOException e){MessageBox.Show(e.Message,"删除失败");}
+                    catch(UnauthorizedAccessException e){MessageBox.Show(e.Message,"删除失败");}
+                    finally{if(!delete.IsDisposed)delete.Enabled=true;}
+                };
+                actions.Controls.Add(delete);
+            }
+            window.Controls.Add(actions);
             window.Show(this);
         }catch(IOException e){MessageBox.Show(e.Message,Text);}
     }

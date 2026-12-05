@@ -8,6 +8,10 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyProduct("WhereError")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+
 internal sealed class MonitorService : ServiceBase {
     Thread worker;
     internal MonitorService(){ServiceName="WhereError";CanShutdown=true;AutoLog=false;}
@@ -20,7 +24,7 @@ internal sealed class MonitorService : ServiceBase {
         worker.Start();
     }
     protected override void OnStop(){Recorder.Shutdown.Set();if(worker!=null)worker.Join(10000);}
-    protected override void OnShutdown(){OnStop();}
+    protected override void OnShutdown(){RunReports.SystemStopping=true;OnStop();}
 }
 internal static class App {
         [System.Runtime.InteropServices.DllImport("user32",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
@@ -30,7 +34,7 @@ internal static class App {
     internal static readonly int ShowWindowMessage=RegisterWindowMessage("WhereError.ShowDashboard.1");
     internal const string ServiceName="WhereError";
     internal static readonly string InstallDir=Path.GetDirectoryName(Recorder.DefaultRoot);
-    internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-2.1");
+    internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-3.3");
     internal static readonly string Installed=Path.Combine(RuntimeDir,"WhereError.exe");
     internal static bool HasSensors(){
         using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors"))return k!=null && File.Exists(Path.Combine(RuntimeDir,"setup-complete"));
@@ -106,6 +110,10 @@ internal static class App {
     }
     [STAThread] static int Main(string[] args){
         if(args.Length>0){
+            if(args[0]=="delete-report" && args.Length==2){
+                try{ReportFiles.Delete(Recorder.DefaultRoot,args[1]);return 0;}
+                catch(Exception e){MessageBox.Show(e.Message,"WhereError",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
+            }
             if(args[0]=="sensorprobe")return SensorService.Probe(args.Length>1 && args[1]=="temperatures");
             if(args[0]=="sensors"){ServiceBase.Run(new SensorService());return 0;}
             if(args[0]=="service"){ServiceBase.Run(new MonitorService());return 0;}
@@ -116,7 +124,7 @@ internal static class App {
         }
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         bool first;
-        using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v2.1",out first)){
+        using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v3.3",out first)){
             if(!first){PostMessage(new IntPtr(0xffff),ShowWindowMessage,IntPtr.Zero,IntPtr.Zero);return 0;}
             Application.Run(new Dashboard());
         }

@@ -9,7 +9,17 @@ internal static class Metrics {
         {"Throughput","B/s"},{"Frequency","Hz"},{"Flow","L/h"},{"Energy","mWh"},{"TimeSpan","s"}
     };
     internal static string Unit(string key){
+        if(key.EndsWith("Fullscreen FPS Factor",StringComparison.OrdinalIgnoreCase))return "帧/秒";
+        if(key.EndsWith("Power On Hours Factor",StringComparison.OrdinalIgnoreCase))return "小时";
+        if(key.EndsWith("Power On Count Factor",StringComparison.OrdinalIgnoreCase))return "次";
+        if(key.EndsWith("temperature C",StringComparison.Ordinal))return "°C";
+        if(key.EndsWith(" MHz") || key.EndsWith(" GiB") || key.EndsWith(" W") || key.EndsWith(" %"))return key.Split(' ').Last();
         string u;units.TryGetValue(key.Split(' ').Last(),out u);return u??"";
+    }
+    internal static string Display(string key,double value){
+        if(key.EndsWith("thermal limit",StringComparison.Ordinal))return value==0?"未触发":"已触发";
+        if(value<0 && key.EndsWith("Fullscreen FPS Factor",StringComparison.OrdinalIgnoreCase))return "暂无读数";
+        return (value.ToString("0.##")+" "+Unit(key)).TrimEnd();
     }
     internal static string Temperature(IDictionary<string,double> values,bool cpu){
         var matches=values.Where(p=>{
