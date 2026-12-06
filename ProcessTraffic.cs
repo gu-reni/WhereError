@@ -13,6 +13,8 @@ public sealed class TrafficRate {
     public double down {get;set;}
 }
 public sealed class TrafficWindow {
+    public long frameUtc {get;set;}
+    public string frameEvidence {get;set;}
     public long start {get;set;}
     public long end {get;set;}
     public TrafficRate[] top {get;set;}
@@ -43,6 +45,9 @@ internal static class ProcessTraffic {
         [FieldOffset(424)] public IntPtr callback;
     }
     [StructLayout(LayoutKind.Explicit,Size=112)] struct Record {
+        [FieldOffset(12)] public int pid;
+        [FieldOffset(16)] public long timestamp;
+        [FieldOffset(4)] public ushort flags;
         [FieldOffset(24)] public Guid provider;
         [FieldOffset(40)] public ushort id;
         [FieldOffset(42)] public byte version;
@@ -67,16 +72,6 @@ internal static class ProcessTraffic {
     static void Check(uint code){if(code!=0)throw new Win32Exception((int)code);}
     // The service runs a single producer. A separate name is used for standalone validation.
     internal static TrafficWindow Measure(WaitHandle stop,string sessionName){
-        var props=Options();ulong session;
-        if(sessionName!="WhereError.NetworkRates")props.guid=Guid.NewGuid();
-        uint code=StartTraceW(out session,sessionName,ref props);
-        if(code==183 && sessionName=="WhereError.NetworkRates"){
-            var previous=Options();
-            if(ControlTraceW(0,sessionName,ref previous,0)==0 && previous.guid==SessionId){
-                Check(ControlTraceW(0,sessionName,ref previous,1));props=Options();code=StartTraceW(out session,sessionName,ref props);
-            }
-        }
-        Check(code);
         var totals=new Dictionary<int,TrafficRate>();
         Receive receive=delegate(ref Record r){
             bool up;
@@ -86,8 +81,78 @@ internal static class ProcessTraffic {
             if(!totals.TryGetValue(pid,out rate))totals[pid]=rate=new TrafficRate{pid=pid};
             if(up)rate.up+=bytes;else rate.down+=bytes;
         };
+        var window=new TrafficWindow();
+        double seconds=Trace(stop,sessionName,Provider,0x30,4000,receive,window);
+        var best=totals.Values.OrderByDescending(p=>p.up+p.down).Take(5).ToArray();
+        foreach(var p in best){
+            try{using(var process=Process.GetProcessById(p.pid))p.name=process.StartTime.ToUniversalTime().Ticks<=window.end?process.ProcessName:"已退出";}
+            catch(ArgumentException){p.name="已退出";}catch(InvalidOperationException){p.name="已退出";}catch(Win32Exception){p.name="系统进程";}
+            p.up/=seconds;p.down/=seconds;
+        }
+        window.top=best;
+        return window;
+    }
+    internal static string FrameEvidence(List<long> stamps){
+        if(stamps.Count<45)return null;
+        stamps.Sort();
+        var gaps=stamps.Zip(stamps.Skip(1),(a,b)=>(b-a)/10000.0).OrderBy(g=>g).ToArray();
+        double median=gaps[gaps.Length/2];
+        if(median<1 || median>40)return null;
+        var slow=gaps.Where(ms=>ms>=Math.Max(65,median*3) && ms<=500).ToArray();
+        if(slow.Length<2)return null;
+        return "帧提交间隔中位数 "+median.ToString("0.#")+" ms，出现 "+slow.Length+" 次长帧，最长 "+slow.Last().ToString("0.#")+" ms。";
+    }
+    internal static void MeasureFrames(WaitHandle stop,TrafficWindow result){
+        var dxgi=new Guid("ca11c036-0102-4a2d-a6ad-f03cfed5d3c9");
+        var chains=new Dictionary<Tuple<int,long>,List<long>>();
+        Receive receive=delegate(ref Record r){
+            if(r.provider!=dxgi || r.id!=42 || r.version!=0)return;
+            int size=(r.flags&0x20)!=0?4:8;
+            if(r.length<size+4 || (Marshal.ReadInt32(r.data,size)&1)!=0)return;
+            var key=Tuple.Create(r.pid,size==4?(long)Marshal.ReadInt32(r.data):Marshal.ReadInt64(r.data));
+            List<long> times;
+            if(!chains.TryGetValue(key,out times)){
+                if(chains.Count>=128)return;
+                chains[key]=times=new List<long>();
+            }
+            if(times.Count<8192)times.Add(r.timestamp);
+        };
+        var window=new TrafficWindow();
+        Trace(stop,"WhereError.FrameRates",dxgi,2,4000,receive,window);
+        if(window.status!=null)return;
+        foreach(var chain in chains.OrderByDescending(c=>c.Value.Count)){
+            string evidence=FrameEvidence(chain.Value);
+            if(evidence==null)continue;
+            try{using(var proc=Process.GetProcessById(chain.Key.Item1)){
+                string name=proc.ProcessName;
+                if(proc.SessionId==0 || name.Equals("dwm",StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("explorer",StringComparison.OrdinalIgnoreCase) || proc.StartTime.ToUniversalTime().Ticks>window.start)continue;
+                // ProcessTrace delivers UTC FILETIME when raw timestamps are disabled.
+                result.frameUtc=DateTime.FromFileTimeUtc(chain.Value.Last()).Ticks;
+                result.frameEvidence=name+"（PID "+proc.Id+"） "+evidence;
+                // Preserve peak intervals per 100 ms only for a detected incident.
+                var points=chain.Value.Zip(chain.Value.Skip(1),(a,b)=>new {time=b,ms=(b-a)/10000.0})
+                    .GroupBy(v=>v.time/1000000).Select(g=>g.OrderByDescending(v=>v.ms).First());
+                result.frameEvidence+="\r\n"+string.Join("\r\n",points.Select(point=>DateTime.FromFileTimeUtc(point.time).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff")+"  帧提交间隔峰值 "+point.ms.ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+" ms"));
+                break;
+            }}catch(ArgumentException){}catch(InvalidOperationException){}catch(Win32Exception){}
+        }
+    }
+    static double Trace(WaitHandle stop,string sessionName,Guid provider,ulong keywords,int duration,Receive receive,TrafficWindow window){
+        var props=Options();ulong session;
+        bool managed=sessionName=="WhereError.NetworkRates" || sessionName=="WhereError.FrameRates";
+        if(!managed)props.guid=Guid.NewGuid();
+        else if(sessionName=="WhereError.FrameRates")props.guid=new Guid("e1d76ee9-28ac-4b1f-8943-4a5467a70b8e");
+        uint code=StartTraceW(out session,sessionName,ref props);
+        if(code==183 && managed){
+            var previous=Options();
+            if(ControlTraceW(0,sessionName,ref previous,0)==0 && previous.guid==props.guid){
+                Check(ControlTraceW(0,sessionName,ref previous,1));code=StartTraceW(out session,sessionName,ref props);
+            }
+        }
+        Check(code);
         ulong reader=ulong.MaxValue;IntPtr name=IntPtr.Zero;Thread consumer=null;uint readStatus=0;
-        var window=new TrafficWindow();var watch=new Stopwatch();
+        var watch=new Stopwatch();
         try{
             name=Marshal.StringToHGlobalUni(sessionName);
             var file=new Logfile{loggerName=name,mode=0x10000100,callback=Marshal.GetFunctionPointerForDelegate(receive)};
@@ -95,10 +160,10 @@ internal static class ProcessTraffic {
             var handles=new[]{reader};
             consumer=new Thread(delegate(){readStatus=ProcessTrace(handles,1,IntPtr.Zero,IntPtr.Zero);}){IsBackground=true};
             consumer.Start();
-            var provider=Provider;window.start=DateTime.UtcNow.Ticks;watch.Start();
+            window.start=DateTime.UtcNow.Ticks;watch.Start();
             // IPv4 (0x10) and IPv6 (0x20) are the manifest keywords for TCP/UDP events.
-            Check(EnableTraceEx2(session,ref provider,1,5,0x30,0,2000,IntPtr.Zero));
-            stop.WaitOne(4000);
+            Check(EnableTraceEx2(session,ref provider,1,5,keywords,0,2000,IntPtr.Zero));
+            stop.WaitOne(duration);
         }finally{
             window.end=DateTime.UtcNow.Ticks;watch.Stop();
             uint stopped=ControlTraceW(session,null,ref props,1);
@@ -109,14 +174,7 @@ internal static class ProcessTraffic {
             GC.KeepAlive(receive);
         }
         Check(readStatus);
-        var best=totals.Values.OrderByDescending(p=>p.up+p.down).Take(5).ToArray();
-        foreach(var p in best){
-            try{using(var process=Process.GetProcessById(p.pid))p.name=process.StartTime.ToUniversalTime().Ticks<=window.end?process.ProcessName:"已退出";}
-            catch(ArgumentException){p.name="已退出";}catch(InvalidOperationException){p.name="已退出";}catch(Win32Exception){p.name="系统进程";}
-            p.up/=Math.Max(0.1,watch.Elapsed.TotalSeconds);p.down/=Math.Max(0.1,watch.Elapsed.TotalSeconds);
-        }
-        window.top=best;
-        if(props.eventsLost!=0 || props.buffersLost!=0)window.status="采样期间丢失部分事件，速率可能偏低。";
-        return window;
+        if(props.eventsLost!=0 || props.buffersLost!=0)window.status="采样期间丢失部分事件，结果可能不完整。";
+        return Math.Max(0.1,watch.Elapsed.TotalSeconds);
     }
 }

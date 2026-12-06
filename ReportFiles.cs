@@ -28,10 +28,12 @@ internal static class ReportFiles {
         }catch(FileNotFoundException){return null;}
     }
     static bool Link(string path){return (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0;}
-    static IEnumerable<string> Reports(string root){
+    internal static IEnumerable<string> Reports(string root){
         string dir=Path.Combine(root,"reports");
         if(!Directory.Exists(dir) || Link(root) || Link(dir))yield break;
         foreach(string p in Directory.GetFiles(dir,"*.txt"))if(!Link(p))yield return p;
+        string stutters=Path.Combine(dir,StutterReports.Folder);
+        if(Directory.Exists(stutters) && !Link(stutters))foreach(string p in Directory.GetFiles(stutters,"*.txt"))if(!Link(p))yield return p;
         string apps=Path.Combine(dir,RunReports.AppFolder);
         if(!Directory.Exists(apps) || Link(apps))yield break;
         foreach(string session in Directory.GetDirectories(apps)){

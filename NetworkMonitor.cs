@@ -39,7 +39,8 @@ internal sealed class NetworkMonitor {
     DateTime lastConnected,nextEvents;
     List<Fact> resets=new List<Fact>();
     long lastTick,bytesIn,bytesOut,errors,drops;
-    internal NetworkMonitor(string root){this.root=root;}
+    readonly StutterReports stutters;
+    internal NetworkMonitor(string root){this.root=root;stutters=new StutterReports(root);}
     internal void Start(){worker=new Thread(Loop){Name="Network diagnosis",IsBackground=true};worker.Start();}
     internal void Join(){if(worker!=null)worker.Join(3000);}
 
@@ -165,7 +166,7 @@ internal sealed class NetworkMonitor {
         }
         return "有零星波动或缺失探测，尚未形成持续异常。";
     }
-    static string Delay(int n){return n==Unavailable?"不可测":n<0?"未应答":n+" ms";}
+    internal static string Delay(int n){return n==Unavailable?"不可测":n<0?"未应答":n+" ms";}
     static string Rate(double n){return n<0?"等待采样":(n*8/1000000).ToString("0.00",CultureInfo.InvariantCulture)+" Mbps";}
     static string Stats(IEnumerable<int> readings){
         var all=readings.Where(v=>v!=Unavailable).ToArray();var ok=all.Where(v=>v>=0).OrderBy(v=>v).ToArray();
@@ -235,6 +236,8 @@ internal sealed class NetworkMonitor {
                 recent.Clear();previousPath=null;lastDiagnosis=null;summary="网络诊断暂不可用："+e.Message;
                 try{RunReports.Write(Path.Combine(root,ReportName),"WhereError · 网络诊断报告\r\n"+RunReports.Stamp(DateTime.UtcNow)+"  "+summary);}catch(IOException){}catch(UnauthorizedAccessException){}
             }
+            try{stutters.Observe(DateTime.UtcNow,recent.ToArray(),Hardware.LastTraffic);}
+            catch(IOException e){summary+=" 卡顿报告写入失败。"+e.Message;}catch(UnauthorizedAccessException e){summary+=" 卡顿报告访问受限。"+e.Message;}
         }while(!Recorder.Shutdown.WaitOne(5000));
     }
 }

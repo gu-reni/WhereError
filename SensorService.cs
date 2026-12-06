@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.MemoryMappedFiles;
@@ -27,12 +27,15 @@ internal sealed class SensorService : ServiceBase {
 
     void MeasureTraffic(){
         do{
-            try{lastTraffic=ProcessTraffic.Measure(stop,"WhereError.NetworkRates");}
+            TrafficWindow window;
+            try{window=ProcessTraffic.Measure(stop,"WhereError.NetworkRates");}
             catch(Exception e){
                 long now=DateTime.UtcNow.Ticks;
-                lastTraffic=new TrafficWindow{start=now,end=now,status="进程流量统计暂不可用。"+e.Message};
+                window=new TrafficWindow{start=now,end=now,status="进程流量统计暂不可用。"+e.Message};
             }
-        }while(!stop.WaitOne(26000));
+            if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window);}catch(Exception e){window.status=(window.status+" 帧采样暂不可用。"+e.Message).Trim();}
+            lastTraffic=window;
+        }while(!stop.WaitOne(22000));
     }
 
     internal static Computer Open(){

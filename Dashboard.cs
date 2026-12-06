@@ -33,6 +33,7 @@ internal sealed partial class Dashboard : Form {
     internal Dashboard(bool enableFirstRun=true){
         BuildSurface();
         var menu=new ContextMenuStrip();menu.Items.Add("打开 WhereError",null,(o,e)=>Reveal());
+        menu.Items.Add("查看自动卡顿记录",null,(o,e)=>{Reveal();category.SelectedIndex=2;});
         menu.Items.Add("移除后台服务…",null,(o,e)=>{
             if(installed && MessageBox.Show("停止记录并移除开机自启和开始菜单快捷方式？历史数据将保留。","WhereError",MessageBoxButtons.YesNo)==DialogResult.Yes)Change("remove");
         });
@@ -67,15 +68,25 @@ internal sealed partial class Dashboard : Form {
             if(installed && !App.HasSensors())detail.Text="更新桌面程序后可继续使用已有记录和报告。";
             ReadLatest();
             if(running && lastReading!=default(DateTime) && DateTime.UtcNow-lastReading>TimeSpan.FromSeconds(30))status.Text="服务运行中 · 等待新采样";
+            if(installed && App.HasSensors()){
+                bool fresh=running && lastReading>=Recorder.Boot() && DateTime.UtcNow-lastReading<TimeSpan.FromSeconds(30);
+                detail.Text="监控自检　日志"+(fresh?"已写入":running?"等待新样本":"已暂停")+"　CPU 温度"+(fresh && Metrics.Temperature(sensorValues,true)!="暂无读数"?"可用":"未就绪")+
+                    "　GPU 温度"+(fresh && Metrics.Temperature(sensorValues,false)!="暂无读数"?"可用":"未就绪")+"　自启"+(App.Automatic()?"已开启":"已关闭");
+            }
             currentReport.Enabled=File.Exists(CurrentPath);
             networkReport.Enabled=File.Exists(NetworkPath);
             if(DateTime.UtcNow>=nextCatalog){
+                string recentCaption;
+                latestIncidentPath=FaultChart.Latest(ReportFiles.Reports(Recorder.DefaultRoot),out recentCaption);
+                latestIncident.Enabled=latestIncidentPath!=null;
+                latestIncident.Text=latestIncidentPath==null?"最近一次异常　暂无记录":"最近一次异常　"+recentCaption+"　›";
                 bool app=category.SelectedIndex==0;
                 string folder=Path.Combine(Recorder.DefaultRoot,"reports");
+                if(category.SelectedIndex==2)folder=Path.Combine(folder,StutterReports.Folder);
                 if(app)folder=Path.Combine(folder,RunReports.AppFolder);
                 reportPaths=Directory.Exists(folder)?Directory.GetFiles(folder,"*.txt",app?SearchOption.AllDirectories:SearchOption.TopDirectoryOnly).OrderByDescending(p=>Path.GetFileName(p)).ToArray():new string[0];
                 string[] names=reportPaths.Select(Path.GetFileNameWithoutExtension).ToArray();
-                if(names.Length==0)names=new[]{app?"暂无软件故障报告":"暂无整机异常中断报告"};
+                if(names.Length==0)names=new[]{app?"暂无软件故障报告":category.SelectedIndex==2?"暂无自动检测到的卡顿":"暂无整机异常中断报告"};
                 if(!incidents.Items.Cast<string>().SequenceEqual(names)){
                     string selected=incidents.Text;incidents.Items.Clear();incidents.Items.AddRange(names);
                     incidents.SelectedIndex=Math.Max(0,Array.IndexOf(names,selected));
@@ -161,14 +172,24 @@ internal sealed partial class Dashboard : Form {
         try{
             var window=new Form{BackColor=paper,ForeColor=charcoal,Padding=new Padding(16),AutoScaleMode=AutoScaleMode.Dpi,Text=Path.GetFileNameWithoutExtension(path)+" · WhereError",Size=new Size(850,600),StartPosition=FormStartPosition.CenterParent,Icon=Icon};
             var box=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,ForeColor=charcoal,Dock=DockStyle.Fill,Font=Font,Text=RunReports.Read(path)};
-            window.Controls.Add(box);
-            if(live){
+            Action<string> updateChart=null;
+            if(live)window.Controls.Add(box);
+            else{
+                var tabs=new TabControl{Dock=DockStyle.Fill};
+                var graph=new TabPage("故障曲线");
+                var original=new TabPage("报告原文");original.Controls.Add(box);
+                tabs.TabPages.Add(graph);tabs.TabPages.Add(original);window.Controls.Add(tabs);
+                updateChart=content=>FaultChart.Show(graph,path,content);
+                updateChart(box.Text);
+            }
+            if(live || Path.GetDirectoryName(path)==Path.Combine(Recorder.DefaultRoot,"reports",StutterReports.Folder)){
                 DateTime seen=DateTime.MinValue;
                 var timer=new Timer{Interval=4000};
                 timer.Tick+=(o,e)=>{try{
                     var changed=File.GetLastWriteTimeUtc(path);if(changed==seen)return;
                     string content=RunReports.Read(path);
                     if(box.Text!=content){int pos=box.SelectionStart;box.Text=content;box.SelectionStart=Math.Min(pos,box.TextLength);}
+                    if(updateChart!=null)updateChart(content);
                     seen=changed;
                 }catch(IOException){}};
                 window.FormClosed+=(o,e)=>timer.Dispose();timer.Start();

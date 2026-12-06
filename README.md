@@ -1,13 +1,24 @@
 <p align="center"><img src="WhereError.png" width="84" alt="WhereError 图标"></p>
 <h1 align="center">WhereError</h1>
 <p align="center">游戏卡顿、闪退或电脑突然重启？查看故障发生前的网络状态、硬件读数和 Windows 事件。</p>
-<p align="center"><a href="https://github.com/gu-reni/WhereError/releases/download/v1.2/WhereError.exe"><strong>下载 WhereError 1.2 · Windows x64</strong></a></p>
+<p align="center"><a href="https://github.com/gu-reni/WhereError/releases/download/v1.3/WhereError.exe"><strong>下载 WhereError 1.3 · Windows x64</strong></a></p>
 
 WhereError 是一款中文 Windows 托盘工具。它在后台记录硬件读数和软件故障。游戏闪退后可以立即查看崩溃报告；整机意外重启后，可以对照最后几分钟的采样和 Windows 系统事件。你可以复制报告，把故障前后的情况发给帮你排查的人。
 
 <p align="center"><img src="WhereError-preview.png" width="620" alt="WhereError 主窗口，显示 CPU 和 GPU 温度、传感器明细分类、搜索及本地报告入口"></p>
 
-*截图中的读数和软件事件为演示数据。*
+<p align="center"><img src="WhereError-curve.png" width="720" alt="卡顿前后两分钟的公网延迟曲线，红色虚线标出检测时间"></p>
+
+*两张截图均使用演示数据。点击首页的最近一次异常即可打开故障曲线。*
+
+## v1.3 更新
+
+- 首页显示记录状态与最近一次异常。点击异常，先看带时间标线的故障曲线，再切换到报告原文。卡顿记录可对照前后两分钟的温度、功耗及网络延迟，有帧数据时可查看短采样窗口的帧提交间隔峰值。整机报告标出估计中断时间或末次有效采样。曲线只在打开报告时绘制。
+- 主窗口检查本次开机的日志是否最近写入，同时显示 CPU、GPU 温度是否可用以及当前自启设置。
+- 整机报告按时间排列最近五分钟的温度、负载、功耗、热限制及相关 Windows 事件。有可匹配的 6008 时间时显示末次采样到估计中断的间隔。蓝屏报告关联 Windows 登记的转储路径、文件状态和停止码。
+- 后台自动记录疑似卡顿。主窗口点击「卡顿记录」或在报告分类中选「自动卡顿」，可查看、导出及删除记录。每份报告保留触发证据和前两分钟的硬件、网络记录，后台继续运行约两分二十秒后补齐后两分钟。
+- Windows 传感器服务约每半分钟短采样四秒 DXGI 帧提交。对同一进程的同一交换链，仅在通常帧间隔不超过 40 ms 且反复出现明显长帧时记录。网络侧检查同一路由上两个公网目标相对近期基线的持续恶化。按类型设五分钟冷却。采样间隙、其他图形接口和游戏专线的短时卡顿可能漏记。报告描述观测到的波动，无法单凭它确认玩家当时的感受。
+
 
 ## v1.2 更新 · 网络卡顿诊断
 

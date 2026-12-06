@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Globalization;
@@ -14,7 +14,7 @@ internal sealed class Fact {
     public int id;
     public long code;
     public DateTime time;
-    public DateTime? bootTime;
+    public DateTime? bootTime,interruption;
     public long? record;
 }
 internal static class Analysis {
@@ -27,7 +27,8 @@ internal static class Analysis {
         using(var reader=new EventLogReader(q)){
             for(int i=0;i<limit;i++)using(var ev=reader.ReadEvent()){
                 if(ev==null)break;
-                var fields=XDocument.Parse(ev.ToXml()).Descendants().Where(x=>x.Name.LocalName=="Data").ToList();
+                var xml=XDocument.Parse(ev.ToXml());
+                var fields=xml.Descendants().Where(x=>x.Name.LocalName=="Data").ToList();
                 var code=fields.FirstOrDefault(x=>(string)x.Attribute("Name")=="BugcheckCode");long number=0;
                 if(code!=null)long.TryParse(code.Value,out number);
                 // WER-SystemErrorReporting records its stop code in param1 as hexadecimal.
@@ -47,7 +48,8 @@ internal static class Analysis {
                 }
                 var data=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
                 for(int n=0;n<fields.Count;n++)data[(string)fields[n].Attribute("Name")??n.ToString()]=fields[n].Value;
-                result.Add(new Fact{fields=data,bootTime=kernelStart,provider=ev.ProviderName,id=ev.Id,time=ev.TimeCreated.Value.ToUniversalTime(),record=ev.RecordId,code=number,detail=detail});
+                var binary=ev.Id==6008?xml.Descendants().FirstOrDefault(x=>x.Name.LocalName=="Binary"):null;
+                result.Add(new Fact{interruption=binary==null?null:IncidentDetails.Event6008Time(binary.Value),fields=data,bootTime=kernelStart,provider=ev.ProviderName,id=ev.Id,time=ev.TimeCreated.Value.ToUniversalTime(),record=ev.RecordId,code=number,detail=detail});
             }
         }
         return result;
@@ -69,7 +71,7 @@ internal static class Analysis {
         var bug=recovery.FirstOrDefault(e=>e.code!=0);
         if(bug!=null){
             b.AppendLine("已确认：Windows 报告蓝屏，停止码 0x"+bug.code.ToString("X")+(bug.code==0x116?"（显卡超时恢复失败）。驱动、显卡和其他诱因仍需区分。":"。"));
-            b.AppendLine("下一步：使用本次 Windows 错误报告记录的转储路径进一步分析。");
+            b.AppendLine(IncidentDetails.Dumps(recovery,boot));
         }else if(!recovery.Any(e=>e.id==86)){
             b.AppendLine("已确认：Windows 报告上次异常中断。具体原因未定。");
             b.AppendLine("下一步：检查 Windows 转储配置，并核对故障时是否停电、长按电源键或死机。");
@@ -84,6 +86,14 @@ internal static class Analysis {
             var recent=samples.Where(s=>s.utc>=last-TimeSpan.TicksPerMinute*5).OrderBy(s=>s.utc).ToList();
             b.AppendLine("最后有效采样 "+Stamp(new DateTime(last,DateTimeKind.Utc))+"；关机瞬间可能晚于此读数。");
             b.AppendLine("最近五分钟样本数 "+recent.Count+"，采样间隔超过 8 秒的缺口 "+recent.Zip(recent.Skip(1),(a,c)=>c.utc-a.utc).Count(g=>g>8*TimeSpan.TicksPerSecond));
+            var timelineEnd=new DateTime(last,DateTimeKind.Utc);
+            var interruption=recovery.Where(e=>e.provider=="EventLog" && e.id==6008 && e.interruption.HasValue && e.interruption<=boot)
+                .Select(e=>e.interruption).FirstOrDefault();
+            if(interruption.HasValue && interruption.Value>=timelineEnd){
+                b.AppendLine("Windows 6008 估计中断于 "+Stamp(interruption.Value)+"，距最后有效采样 "+(interruption.Value-timelineEnd).TotalSeconds.ToString("0")+" 秒。");
+                timelineEnd=interruption.Value;
+            }else b.AppendLine("准确中断时刻未知，时间线截至末次有效采样。");
+            b.AppendLine(IncidentDetails.Timeline(recent,history,timelineEnd.AddMinutes(-5),timelineEnd));
             var keys=recent.SelectMany(s=>s.metrics.Keys).Distinct().OrderBy(k=>k).ToList();
             if(!keys.Any(k=>k.EndsWith("temperature C")||k.EndsWith(" Temperature")))b.AppendLine("温度不可用，无法评价过热。");
             var latestValues=recent.SelectMany(s=>s.metrics).GroupBy(p=>p.Key).ToDictionary(g=>g.Key,g=>g.Last().Value);
@@ -142,6 +152,15 @@ internal static class Analysis {
             }
         }
         var history=recordedHistory??(starts.Count==0?new List<Fact>():Events(prior,boot.AddSeconds(-3),"Provider[@Name='Microsoft-Windows-WHEA-Logger'] or (Provider[@Name='Display'] and EventID=4101)",100));
+        if(recordedHistory==null && recovery.Any(e=>e.code!=0)){
+            try{
+                var appWer=Events(boot,boot.AddMinutes(15),"Provider[@Name='Windows Error Reporting'] and EventID=1001",100,"Application");
+                foreach(var e in recovery.Where(e=>e.fields!=null && e.provider=="Microsoft-Windows-WER-SystemErrorReporting")){
+                    string driver=IncidentDetails.DriverClue(e,appWer);
+                    if(driver!=null)e.fields["MatchedDriver"]=driver;
+                }
+            }catch(EventLogException){}catch(UnauthorizedAccessException){}
+        }
         string reports=Directory.CreateDirectory(Path.Combine(root,"reports")).FullName;
         string path=Path.Combine(reports,RunReports.FileStamp(boot)+"_启动时发现上次异常中断_整机诊断报告_"+Recorder.BootKey(boot)+".txt");
         var body=new StringBuilder(Report(recovery,history,samples,damaged,boot));

@@ -19,6 +19,28 @@ internal static class Replay {
     static void Run(string[] args){
         if(args.Length==1 && args[0]=="network-live"){LiveNetwork();return;}
         if(args.Length==1 && args[0]=="network-report"){LiveReport();return;}
+        Check(IncidentDetails.Event6008Time("00000000000000000000000000000000EA070B0000001D000B001B001C008600")==new DateTime(2026,11,29,11,27,28,134,DateTimeKind.Utc) &&
+            IncidentDetails.Event6008Time("bad")==null,"6008 UTC interruption and incomplete event");
+        var reportId=Guid.NewGuid().ToString();
+        var sys=new Fact{fields=new Dictionary<string,string>{{"param3",reportId}}};
+        var appWer=new Fact{fields=new Dictionary<string,string>{{"EventName","BlueScreen"},{"ReportId",reportId},{"Bucket","TEST_IMAGE_example.sys"}}};
+        Check(IncidentDetails.DriverClue(sys,new[]{appWer})=="example.sys","driver clue tied to the same blue screen report");
+        appWer.fields["ReportId"]=Guid.NewGuid().ToString();
+        Check(IncidentDetails.DriverClue(sys,new[]{appWer})==null,"unrelated driver bucket ignored");
+        var stamps=new List<long>{0};
+        for(int i=1;i<100;i++)stamps.Add(stamps.Last()+(i==21 || i==45?90:16)*10000L);
+        Check(ProcessTraffic.FrameEvidence(stamps)!=null && ProcessTraffic.FrameEvidence(stamps.Take(20).ToList())==null,"repeated long frames with an established baseline");
+        var probes=Rounds(2,30,35);
+        probes[4].first=probes[5].first=220;probes[4].second=probes[5].second=-1;
+        Check(StutterReports.NetworkSpike(probes),"two paired internet spikes after stable probes");
+        probes[5].second=35;
+        Check(!StutterReports.NetworkSpike(probes),"single-target fluctuation suppressed");
+        string examplePath="2026-12-06_10-00-00_自动卡顿线索.txt";
+        string plotData="2026-12-06 09:59:55  CPU 60 °C　GPU 70 °C　显卡功耗 45 W\r\n2026-12-06 10:00:01  网关 3 ms / 公网 A 未应答 / B 22 ms\r\n2026-12-06 09:59:59.125  帧提交间隔峰值 72.5 ms";
+        var graph=FaultChart.Parse(examplePath,plotData);
+        Check(graph.marker.Hour==10 && graph.series.Count==6 && !graph.series.ContainsKey("公网 A 延迟 (ms)"),"incident curves preserve measured series and missing replies");
+        var powerPlot=FaultChart.Parse("2026-12-06_11-00-00_启动时发现上次异常中断_整机诊断报告_x.txt","最后有效采样 2026-12-06 09:59:55\nWindows 6008 估计中断于 2026-12-06 10:00:00，距最后有效采样 5 秒。");
+        Check(powerPlot.marker.Hour==10 && powerPlot.label=="估计中断","power curve marker uses estimated interruption rather than boot time");
         NetworkRules();
         var boot=DateTime.UtcNow;
         const string adapter="AMD Radeon(TM) 610M | /gpu-amd/0/load/3 | ";
@@ -66,6 +88,27 @@ internal static class Replay {
         DateTime before=boot.AddHours(-2);
         string dir=Directory.CreateDirectory(Path.Combine(fixture,"sessions",Recorder.BootKey(before))).FullName;
         try{
+            var when=boot.AddSeconds(-10);
+            var nearSample=new Sample{utc=when.Ticks,metrics=new Dictionary<string,double>{{"CPU load %",17}}};
+            var earlier=new Sample{utc=when.AddMinutes(-5).Ticks,metrics=new Dictionary<string,double>{{"CPU load %",99}}};
+            var segment=Path.Combine(dir,earlier.utc.ToString("D19")+"-marker.log");
+            File.WriteAllLines(segment,new[]{Recorder.Encode(earlier),Recorder.Encode(nearSample)});
+            var net=Path.Combine(fixture,"net-test.txt");
+            File.WriteAllText(net,"近期时间线\r\n"+RunReports.Stamp(when)+"  matching probe\r\n"+RunReports.Stamp(when.AddMinutes(-5))+"  expired probe");
+            var marked=StutterReports.MarkWindow(when.AddMinutes(-2),when.AddSeconds(1),dir,net);
+            Check(marked.Contains("17 %") && !marked.Contains("99 %") && marked.Contains("matching probe") && !marked.Contains("expired probe"),"marker preserves only requested hardware and network window");
+            var autoRoot=Directory.CreateDirectory(Path.Combine(fixture,"autotest")).FullName;
+            var auto=new StutterReports(autoRoot);
+            var frame=new TrafficWindow{frameUtc=when.Ticks,frameEvidence="fixture slow frames"};
+            auto.Observe(when,new NetRound[0],frame);
+            auto.Observe(when.AddSeconds(5),new NetRound[0],frame);
+            var captured=Directory.GetFiles(Path.Combine(autoRoot,"reports",StutterReports.Folder),"*.txt").Single();
+            Check(File.ReadAllLines(captured).Length>3 && RunReports.Read(captured).Contains("fixture slow frames"),"automatic report created and repeated snapshot deduplicated");
+            auto.Observe(when.AddSeconds(141),new NetRound[0],frame);
+            Check(RunReports.Read(captured).Contains("后两分钟") && !RunReports.Read(captured).Contains("等待后续"),"automatic report finalized with trailing context");
+            ReportFiles.Delete(autoRoot,ReportFiles.Id(autoRoot,captured));
+            Check(!File.Exists(captured),"automatic report deletion");
+            File.Delete(segment);
             var running=new RunReports(fixture,before);running.Initialize();
             string current=Path.Combine(fixture,RunReports.CurrentName);
             Check(File.Exists(current) && RunReports.Read(current).Contains("网络诊断") && !Directory.Exists(Path.Combine(fixture,"reports")),"always-readable report with network section and no incidents");
@@ -123,9 +166,15 @@ internal static class Replay {
         }
         if(args.Length>0){
             Application.EnableVisualStyles();
+            using(var page=new TabPage{Size=new Size(720,420)})
+            using(var bitmap=new Bitmap(720,420)){
+                FaultChart.Show(page,examplePath,plotData);page.CreateControl();page.DrawToBitmap(bitmap,new Rectangle(0,0,720,420));
+                Check(page.Controls.OfType<ComboBox>().Single().Items.Count==6,"historical report chart renders on demand");
+            }
             using(var window=new Dashboard(false)){
                 window.CreateControl();window.ShowInTaskbar=false;window.Opacity=0;window.Show();
                 window.SaveDemoPreview(args[0]);
+                if(args.Length==2)window.SaveCurvePreview(args[1]);
                 Check(window.Controls.Count>0,"desktop first-run render");
                 var scope=(ComboBox)window.Controls.Find("sensorCategory",true).Single();
                 var search=(TextBox)window.Controls.Find("sensorSearch",true).Single();
@@ -225,10 +274,33 @@ internal static class Replay {
 
 // Render the release preview with deterministic examples instead of host telemetry.
 internal sealed partial class Dashboard {
+    internal void SaveCurvePreview(string destination){
+        var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WhereError-demo-"+Guid.NewGuid())).FullName;
+        try{
+            var at=new DateTime(2026,12,6,10,0,0);
+            var data=new System.Text.StringBuilder();
+            for(int t=-120;t<=120;t+=5){
+                int delay=28+(int)(5*Math.Sin(t))+ (int)(160*Math.Exp(-Math.Pow((t+4)/13.0,2)));
+                data.AppendLine(at.AddSeconds(t).ToString("yyyy-MM-dd HH:mm:ss")+"  网关 3 ms / 公网 A "+delay+" ms / B "+(delay+3)+" ms");
+            }
+            var path=Path.Combine(dir,"2026-12-06_10-00-00_自动卡顿线索.txt");
+            File.WriteAllText(path,data.ToString());
+            ReadReport(path,false);
+            using(var view=OwnedForms.Single()){
+                view.Update();
+                using(var bitmap=new Bitmap(view.ClientSize.Width,view.ClientSize.Height)){
+                    // Render the client controls directly to exclude the desktop.
+                    foreach(Control c in view.Controls)c.DrawToBitmap(bitmap,c.Bounds);
+                    bitmap.Save(destination,System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+        }finally{Directory.Delete(dir,true);}
+    }
     internal void SaveDemoPreview(string destination){
         refresh.Stop();
         status.Text="正在后台记录";status.ForeColor=Color.FromArgb(25,109,78);
-        detail.Text="关闭窗口后继续采样。异常重启后可在下方查看分析。";
+        detail.Text="监控自检　日志已写入　CPU 温度可用　GPU 温度可用　自启已开启";
+        latestIncident.Enabled=true;latestIncident.Text="最近一次异常　2026-12-06 10:00:00　自动卡顿线索　›";
         action.Text="暂停记录";startup.Text="开机自启 · 已开启";startup.Enabled=true;
         var values=new Dictionary<string,double>{
             {"CPU load %",26},{"示例处理器 | /intelcpu/0/temperature/0 | CPU Package Temperature",57},
@@ -237,7 +309,7 @@ internal sealed partial class Dashboard {
             {"示例显卡 | /gpu-nvidia/0/clock/0 | GPU Core Clock",1575},
             {"Memory load %",48},{"Memory available GiB",16.6}
         };
-        sensors.Text="最近采样　12-05 10:30:00";cpuValue.Text="57 °C";gpuValue.Text="49 °C";countValue.Text=values.Count.ToString();
+        sensors.Text="最近采样　12-06 10:03:00";cpuValue.Text="57 °C";gpuValue.Text="49 °C";countValue.Text=values.Count.ToString();
         SetReadings(values);currentReport.Enabled=networkReport.Enabled=true;
         incidents.Items.Clear();incidents.Items.Add("12-05_10-24-16_软件崩溃_ExampleGame.exe");incidents.SelectedIndex=0;
         incidents.Enabled=report.Enabled=true;
