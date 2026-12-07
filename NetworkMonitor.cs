@@ -186,15 +186,19 @@ internal sealed class NetworkMonitor {
         return b.ToString().TrimEnd();
     }
     internal static string Competition(TrafficWindow w,NetRound[] rounds){
+        var p=CompetingProcess(w,rounds);
+        return p==null?"":"公网波动时 "+p.name+" 同期有较大流量（上行 "+Rate(p.up)+"，下行 "+Rate(p.down)+"）。可暂停该应用复测，确认是否存在带宽争用。";
+    }
+    internal static TrafficRate CompetingProcess(TrafficWindow w,NetRound[] rounds){
         if(w==null || w.top==null || w.top.Length==0 || w.status!=null || rounds.Length==0 ||
-            Math.Abs(rounds.Last().at.Ticks-w.end)>TimeSpan.TicksPerSecond*45)return "";
+            Math.Abs(rounds.Last().at.Ticks-w.end)>TimeSpan.TicksPerSecond*45)return null;
         var overlap=rounds.Where(r=>r.hasRoute && r.comparable && r.at.Ticks>=w.start && r.at.Ticks<=w.end &&
             (r.first==-1 || r.first>=180) && (r.second==-1 || r.second>=180)).ToArray();
         foreach(var p in w.top){
             if(overlap.Any(r=>Substantial(p.up,r.up) || Substantial(p.down,r.down)))
-                return "公网波动时 "+p.name+" 同期有较大流量（上行 "+Rate(p.up)+"，下行 "+Rate(p.down)+"）。可暂停该应用复测，确认是否存在带宽争用。";
+                return p;
         }
-        return "";
+        return null;
     }
     // Byte rates use different, overlapping measurement windows and can differ.
     static bool Substantial(double processRate,double adapterRate){

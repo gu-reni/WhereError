@@ -1,15 +1,35 @@
 <p align="center"><img src="WhereError.png" width="84" alt="WhereError 图标"></p>
 <h1 align="center">WhereError</h1>
 <p align="center">游戏卡顿、闪退或电脑突然重启？查看故障发生前的网络状态、硬件读数和 Windows 事件。</p>
-<p align="center"><a href="https://github.com/gu-reni/WhereError/releases/download/v1.3/WhereError.exe"><strong>下载 WhereError 1.3 · Windows x64</strong></a></p>
+<p align="center"><a href="https://github.com/gu-reni/WhereError/releases/download/v1.4/WhereError.exe"><strong>下载 WhereError 1.4 · Windows x64</strong></a></p>
 
 WhereError 是一款中文 Windows 托盘工具。它在后台记录硬件读数和软件故障。游戏闪退后可以立即查看崩溃报告；整机意外重启后，可以对照最后几分钟的采样和 Windows 系统事件。你可以复制报告，把故障前后的情况发给帮你排查的人。
 
-<p align="center"><img src="WhereError-preview.png" width="620" alt="WhereError 主窗口，显示 CPU 和 GPU 温度、传感器明细分类、搜索及本地报告入口"></p>
+## 界面预览
 
-<p align="center"><img src="WhereError-curve.png" width="720" alt="卡顿前后两分钟的公网延迟曲线，红色虚线标出检测时间"></p>
+**运行概览**显示记录状态、温度和最近一次异常。点击异常即可查看当时的诊断。
 
-*两张截图均使用演示数据。点击首页的最近一次异常即可打开故障曲线。*
+![新版首页](WhereError-preview.png)
+
+**卡顿诊断**先给出原因类别，再列出判断所依据的现场数据。可切换到故障曲线和详细报告。
+
+![卡顿诊断与现场证据](WhereError-diagnosis.png)
+
+**故障包预览**可以逐项核对诊断摘要、曲线图片和采样表，确认后保存为 ZIP。默认隐藏用户名和本机路径。
+
+![故障包预览与隐私选项](WhereError-package.png)
+
+*以上截图均使用演示数据。*
+
+## v1.4 更新
+
+- 「运行概览」集中显示记录状态、最近异常和报告。「传感器」提供搜索和分类，双击读数可查看指标测量的内容及其诊断用途。
+- 网络诊断打开后显示「简单分析」，卡顿报告首先显示「卡顿诊断」，可切换到「详细报告」。网络卡顿按发生时的网卡、网关、公网及进程流量证据在首行标出软件侧长帧、进程带宽争用、本机网卡或路由器相关链路等类别；多类线索可以并列。公网探测无法验证游戏厂商服务端故障，报告单独注明证据边界。
+- 开机自启会启动记录服务，并在用户登录后启动托盘界面。首次使用本次修订时请按提示更新服务。关闭窗口会安静地收进托盘。
+
+- 打开一次异常报告，选择曲线指标，点击「导出故障包…」。预览里可以逐项查看诊断报告、所选曲线的 PNG 和全部曲线指标的 CSV，再保存为 ZIP。没有曲线时，摘要中会注明原因。
+- 默认使用脱敏诊断摘要，保留时间、故障类型、数值和已识别的诊断线索。用户名、路径、自由文本事件和原始设备名称不会进入摘要。取消「隐藏用户名和本机路径」后，预览会显示将要打包的报告原文。
+- 曲线用灰色显示所选指标缺少有效读数的时段，并显示标线前最近的读数与时间差。打开报告时计算缺口，打开导出预览时生成分享文件。
 
 ## v1.3 更新
 

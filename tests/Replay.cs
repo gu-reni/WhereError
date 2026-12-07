@@ -41,6 +41,40 @@ internal static class Replay {
         Check(graph.marker.Hour==10 && graph.series.Count==6 && !graph.series.ContainsKey("公网 A 延迟 (ms)"),"incident curves preserve measured series and missing replies");
         var powerPlot=FaultChart.Parse("2026-12-06_11-00-00_启动时发现上次异常中断_整机诊断报告_x.txt","最后有效采样 2026-12-06 09:59:55\nWindows 6008 估计中断于 2026-12-06 10:00:00，距最后有效采样 5 秒。");
         Check(powerPlot.marker.Hour==10 && powerPlot.label=="估计中断","power curve marker uses estimated interruption rather than boot time");
+        var gaps=FaultChart.Gaps(new double[]{-18,-15,2,6},-40,25,12).ToArray();
+        Check(gaps.Length==3 && gaps[0].Item1==-40 && gaps[1].Item2==2 && gaps[2].Item2==25,"leading internal and trailing gaps");
+        Check(!FaultChart.Gaps(new double[]{-4,0,5},-5,6,8).Any(),"ordinary sampling cadence stays unshaded");
+        string secret=@"DOMAIN\PrivateTester　C:\Users\PrivateTester\Secret Folder　\\server\share";
+        graph.Add(secret+" (W)",graph.marker,"58");
+        var bundle=FaultPackage.Build(examplePath,secret+"\n异常代码  c0000005",graph,secret+" (W)",true);
+        Check(bundle.Count==3 && bundle.ContainsKey("故障曲线.png") &&
+            bundle.Where(f=>!f.Key.EndsWith(".png")).All(f=>!System.Text.Encoding.UTF8.GetString(f.Value).Contains("PrivateTester")) &&
+            System.Text.Encoding.UTF8.GetString(bundle["诊断报告.txt"]).Contains("c0000005"),"private fields excluded from summary and sample labels");
+        string zip=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".zip");
+        try{
+            FaultPackage.Save(zip,bundle);
+            using(var stream=File.OpenRead(zip))
+            using(var archive=new System.IO.Compression.ZipArchive(stream)){
+                Check(archive.Entries.Count==bundle.Count,"preview file count matches ZIP");
+                foreach(var entry in archive.Entries)using(var input=entry.Open())using(var copy=new MemoryStream()){
+                    input.CopyTo(copy);Check(copy.ToArray().SequenceEqual(bundle[entry.FullName]),"ZIP bytes match preview "+entry.FullName);
+                }
+            }
+        }finally{File.Delete(zip);}
+        var empty=FaultChart.Parse(examplePath,"");
+        Check(FaultPackage.Build(examplePath,secret,empty,null,false).Count==2 &&
+            System.Text.Encoding.UTF8.GetString(FaultPackage.Build(examplePath,secret,empty,null,false)["诊断报告.txt"])==secret,"explicit original report and no-data export");
+        var attribution=Rounds(3,240,250);Check(ReportBrief.Network(attribution,null).Contains("外网出口"),"incident-time upstream attribution");
+        attribution.Last().errors=1;Check(ReportBrief.Network(attribution,null).Contains("本机网卡"),"local adapter evidence");
+        Check(ReportBrief.Read("WhereError\n本次判断　网卡重置\n前两分钟\n大量数据",false).Contains("网卡重置"),"short report prioritizes saved attribution");
+        Check(MetricGuide.Explain("GPU 0 thermal limit").Contains("温度限制") && MetricGuide.Explain("CPU load %").Contains("逻辑核心"),"sensor guides distinguish flags and percentages");
+        string mixed=ReportBrief.Read("应用帧提交波动　ExampleGame（PID 42） 两次长帧\n本次判断　优先排查路由器外网出口和宽带线路。",false);
+        Check(mixed.Contains("ExampleGame") && mixed.Contains("公网方向") && !mixed.Contains("排查"),"mixed incidents show both diagnoses without troubleshooting prompts");
+        Check(ReportBrief.Read("没有事件证据",false).Contains("原因未定"),"inconclusive diagnosis stays explicit");
+        Check(mixed.StartsWith("本次归因　软件侧") && mixed.Split('\n')[0].Contains("运营商") && mixed.Contains("厂商服务端　未验证"),"software and upstream classifications retain vendor uncertainty");
+        string[] records={"本机网卡曾重置","疑似软件带宽争用：ExampleSync","本地链路疑似出现延迟。","未知记录"};
+        string[] expected={"本机原因","进程原因","本机到路由器","原因未定"};
+        for(int n=0;n<records.Length;n++)Check(ReportBrief.Read("本次判断　"+records[n],false).StartsWith("本次归因　"+expected[n]),"historical attribution "+expected[n]);
         NetworkRules();
         var boot=DateTime.UtcNow;
         const string adapter="AMD Radeon(TM) 610M | /gpu-amd/0/load/3 | ";
@@ -173,8 +207,9 @@ internal static class Replay {
             }
             using(var window=new Dashboard(false)){
                 window.CreateControl();window.ShowInTaskbar=false;window.Opacity=0;window.Show();
+                window.CheckReportSelection();
                 window.SaveDemoPreview(args[0]);
-                if(args.Length==2)window.SaveCurvePreview(args[1]);
+                if(args.Length>=2)window.SaveCurvePreview(args[1],args.Length==4?args[2]:null,args.Length==4?args[3]:null);
                 Check(window.Controls.Count>0,"desktop first-run render");
                 var scope=(ComboBox)window.Controls.Find("sensorCategory",true).Single();
                 var search=(TextBox)window.Controls.Find("sensorSearch",true).Single();
@@ -274,11 +309,25 @@ internal static class Replay {
 
 // Render the release preview with deterministic examples instead of host telemetry.
 internal sealed partial class Dashboard {
-    internal void SaveCurvePreview(string destination){
+    internal void CheckReportSelection(){
+        var file=Path.GetTempFileName();
+        try{
+            File.WriteAllText(file,"当前报告测试内容");
+            ReadReport(file,true);
+            using(var view=OwnedForms.Single()){
+                var box=view.Controls.OfType<TextBox>().Single();
+                if(box.SelectionLength!=0)throw new Exception("live report starts selected");
+            }
+        }finally{File.Delete(file);}
+    }
+    internal void SaveCurvePreview(string destination,string diagnosis,string package){
         var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WhereError-demo-"+Guid.NewGuid())).FullName;
         try{
             var at=new DateTime(2026,12,6,10,0,0);
             var data=new System.Text.StringBuilder();
+            data.AppendLine("WhereError · 自动卡顿线索　2026-12-06 10:00:00");
+            data.AppendLine("2026-12-06 10:00:00　网络探测波动　两个公网目标连续两轮同时恶化。最近一轮 176 ms / 179 ms，网关 3 ms。");
+            data.AppendLine("本次判断　"+ReportBrief.Network(Enumerable.Range(0,6).Select(i=>new NetRound{comparable=true,gateway=3,first=i<4?29:176,second=i<4?32:179}).ToArray(),null));
             for(int t=-120;t<=120;t+=5){
                 int delay=28+(int)(5*Math.Sin(t))+ (int)(160*Math.Exp(-Math.Pow((t+4)/13.0,2)));
                 data.AppendLine(at.AddSeconds(t).ToString("yyyy-MM-dd HH:mm:ss")+"  网关 3 ms / 公网 A "+delay+" ms / B "+(delay+3)+" ms");
@@ -287,7 +336,18 @@ internal sealed partial class Dashboard {
             File.WriteAllText(path,data.ToString());
             ReadReport(path,false);
             using(var view=OwnedForms.Single()){
-                view.Update();
+                if(diagnosis!=null){
+                    using(var image=new Bitmap(view.Width,view.Height)){view.DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));image.Save(diagnosis,System.Drawing.Imaging.ImageFormat.Png);}
+                    view.BeginInvoke(new Action(()=>{
+                        var preview=Application.OpenForms.Cast<Form>().Single(f=>f.Text=="预览故障包");
+                        try{
+                            preview.Controls.OfType<TabControl>().Single().SelectedIndex=1;preview.Update();
+                            using(var image=new Bitmap(preview.Width,preview.Height)){preview.DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));image.Save(package,System.Drawing.Imaging.ImageFormat.Png);}
+                        }finally{preview.Close();}
+                    }));
+                    FaultPackage.Preview(view,path,data.ToString(),FaultChart.Parse(path,data.ToString()),"公网 A 延迟 (ms)");
+                }
+                view.Controls.OfType<TabControl>().Single().SelectedIndex=1;view.Update();
                 using(var bitmap=new Bitmap(view.ClientSize.Width,view.ClientSize.Height)){
                     // Render the client controls directly to exclude the desktop.
                     foreach(Control c in view.Controls)c.DrawToBitmap(bitmap,c.Bounds);
@@ -312,6 +372,10 @@ internal sealed partial class Dashboard {
         sensors.Text="最近采样　12-06 10:03:00";cpuValue.Text="57 °C";gpuValue.Text="49 °C";countValue.Text=values.Count.ToString();
         SetReadings(values);currentReport.Enabled=networkReport.Enabled=true;
         incidents.Items.Clear();incidents.Items.Add("12-05_10-24-16_软件崩溃_ExampleGame.exe");incidents.SelectedIndex=0;
+        historyEmpty.Visible=false;recentList.Items.Clear();
+        foreach(var entry in new[]{"10:00:00　自动卡顿 · 公网延迟波动","09:41:12　软件无响应 · ExampleGame.exe"}){
+            var cols=entry.Split('　');recentList.Items.Add(new ListViewItem(cols));
+        }
         incidents.Enabled=report.Enabled=true;
         using(var image=new Bitmap(Width,Height)){DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));image.Save(destination);}
     }

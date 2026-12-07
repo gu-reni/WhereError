@@ -6,7 +6,7 @@ using System.Text;
 using System.Threading;
 
 internal static class ReportFiles {
-    static bool Inside(string path,string dir){
+    internal static bool Inside(string path,string dir){
         return Path.GetFullPath(path).StartsWith(Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
     }
     internal static void Export(string root,string destination,string contents){

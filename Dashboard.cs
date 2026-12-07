@@ -30,19 +30,25 @@ internal sealed partial class Dashboard : Form {
     string latestFile;
     long latestLength;
     DateTime lastReading;
-    internal Dashboard(bool enableFirstRun=true){
+    bool startHidden;
+    internal Dashboard(bool enableFirstRun=true,bool trayOnly=false){
+        startHidden=trayOnly;
         BuildSurface();
         var menu=new ContextMenuStrip();menu.Items.Add("打开 WhereError",null,(o,e)=>Reveal());
-        menu.Items.Add("查看自动卡顿记录",null,(o,e)=>{Reveal();category.SelectedIndex=2;});
+        menu.Items.Add("查看自动卡顿记录",null,(o,e)=>{Reveal();switchPage(false);category.SelectedIndex=2;});
         menu.Items.Add("移除后台服务…",null,(o,e)=>{
             if(installed && MessageBox.Show("停止记录并移除开机自启和开始菜单快捷方式？历史数据将保留。","WhereError",MessageBoxButtons.YesNo)==DialogResult.Yes)Change("remove");
         });
         menu.Items.Add("退出界面",null,(o,e)=>{exit=true;Close();});
         tray.Icon=trayMark;tray.Text="WhereError";tray.ContextMenuStrip=menu;tray.Visible=true;tray.DoubleClick+=(o,e)=>Reveal();
-        FormClosing+=(o,e)=>{if(!exit && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();tray.ShowBalloonTip(2200,"WhereError","双击托盘图标可重新打开窗口。",ToolTipIcon.Info);}};
+        FormClosing+=(o,e)=>{if(!exit && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();}};
         refresh.Interval=4000;refresh.Tick+=(o,e)=>UpdateView();VisibleChanged+=(o,e)=>{refresh.Enabled=Visible;if(Visible)UpdateView();};
         Shown+=(o,e)=>{if(enableFirstRun && (!installed || !App.HasSensors()))BeginInvoke(new Action(()=>Change("install")));};
         FormClosed+=(o,e)=>{refresh.Dispose();tray.Dispose();trayMark.Dispose();};
+    }
+    protected override void SetVisibleCore(bool value){
+        if(value && startHidden){startHidden=false;if(!IsHandleCreated)CreateHandle();value=false;}
+        base.SetVisibleCore(value);
     }
     protected override void WndProc(ref Message m){if(m.Msg==App.ShowWindowMessage && App.ShowWindowMessage!=0){Reveal();return;}base.WndProc(ref m);}
     void Reveal(){Show();WindowState=FormWindowState.Normal;Activate();UpdateView();}
@@ -77,7 +83,18 @@ internal sealed partial class Dashboard : Form {
             networkReport.Enabled=File.Exists(NetworkPath);
             if(DateTime.UtcNow>=nextCatalog){
                 string recentCaption;
-                latestIncidentPath=FaultChart.Latest(ReportFiles.Reports(Recorder.DefaultRoot),out recentCaption);
+                var paths=ReportFiles.Reports(Recorder.DefaultRoot).OrderByDescending(p=>Path.GetFileName(p),StringComparer.Ordinal).ToArray();
+                latestIncidentPath=FaultChart.Latest(paths,out recentCaption);
+                var recent=paths.Take(8).ToArray();
+                if(!recentList.Items.Cast<ListViewItem>().Select(i=>i.Tag as string).SequenceEqual(recent)){
+                    recentList.BeginUpdate();recentList.Items.Clear();
+                    foreach(var item in recent){
+                        string[] parts=FaultChart.Caption(item).Split(new[]{'　'},2);
+                        var row=new ListViewItem(parts[0]){Tag=item};row.SubItems.Add(parts.Length>1?parts[1]:"故障报告");recentList.Items.Add(row);
+                    }
+                    recentList.EndUpdate();
+                }
+                historyEmpty.Visible=recent.Length==0;
                 latestIncident.Enabled=latestIncidentPath!=null;
                 latestIncident.Text=latestIncidentPath==null?"最近一次异常　暂无记录":"最近一次异常　"+recentCaption+"　›";
                 bool app=category.SelectedIndex==0;
@@ -144,7 +161,11 @@ internal sealed partial class Dashboard : Form {
         var matches=sensorValues.Keys.Select(k=>new {Key=k,Category=SensorIndex.Category(k),Label=SensorLabels.Name(k)})
             .Where(s=>(scope=="全部分类" || scope==s.Category) && SensorIndex.Matches(s.Category,s.Label,s.Key,words))
             .OrderBy(s=>Array.IndexOf(SensorIndex.Categories,s.Category)).ThenBy(s=>s.Key,StringComparer.OrdinalIgnoreCase).ToList();
-        matchCount.Text=matches.Count==0 && sensorValues.Count>0?"没有匹配的指标":matches.Count+" / "+sensorValues.Count+" 项";
+        bool emptyScope=scope!="全部分类" && !sensorValues.Keys.Any(k=>SensorIndex.Category(k)==scope);
+        matchCount.Text=matches.Count==0 && sensorValues.Count>0?(emptyScope?"此分类暂无读数":"没有匹配的指标"):matches.Count+" / "+sensorValues.Count+" 项";
+        emptySensors.Text=scope=="主板与散热"?"当前样本没有主板或风扇读数。可读取的项目取决于主板、固件和驱动。":
+            scope=="其他"?"当前样本中的指标均已归入具体分类。":"当前样本中没有这一类读数。";
+        emptySensors.Visible=emptyScope && sensorValues.Count>0;
         // Update values in place when the set of visible sensors is unchanged.
         if(readings.Items.Cast<ListViewItem>().Select(r=>r.Name).SequenceEqual(matches.Select(s=>s.Key))){
             foreach(ListViewItem row in readings.Items){
@@ -173,14 +194,22 @@ internal sealed partial class Dashboard : Form {
             var window=new Form{BackColor=paper,ForeColor=charcoal,Padding=new Padding(16),AutoScaleMode=AutoScaleMode.Dpi,Text=Path.GetFileNameWithoutExtension(path)+" · WhereError",Size=new Size(850,600),StartPosition=FormStartPosition.CenterParent,Icon=Icon};
             var box=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,ForeColor=charcoal,Dock=DockStyle.Fill,Font=Font,Text=RunReports.Read(path)};
             Action<string> updateChart=null;
-            if(live)window.Controls.Add(box);
+            TabPage graph=null;
+            Label brief=null;
+            bool network=path==NetworkPath;
+            bool stutter=Path.GetFileName(path).EndsWith("_自动卡顿线索.txt");
+            if(live && !network)window.Controls.Add(box);
             else{
                 var tabs=new TabControl{Dock=DockStyle.Fill};
-                var graph=new TabPage("故障曲线");
+                if(!live)graph=new TabPage("故障曲线");
                 var original=new TabPage("报告原文");original.Controls.Add(box);
-                tabs.TabPages.Add(graph);tabs.TabPages.Add(original);window.Controls.Add(tabs);
-                updateChart=content=>FaultChart.Show(graph,path,content);
-                updateChart(box.Text);
+                if(network || stutter){
+                    var intro=new TabPage(stutter?"卡顿诊断":"简单分析"){BackColor=Color.White,Padding=new Padding(22)};
+                    brief=new Label{AutoSize=false,Dock=DockStyle.Fill,ForeColor=charcoal,Font=new Font(Font.FontFamily,12),Text=ReportBrief.Read(box.Text,network)};
+                    intro.Controls.Add(brief);tabs.TabPages.Add(intro);original.Text="详细报告";
+                }
+                if(!live)tabs.TabPages.Add(graph);tabs.TabPages.Add(original);window.Controls.Add(tabs);
+                if(!live){updateChart=content=>FaultChart.Show(graph,path,content);updateChart(box.Text);}
             }
             if(live || Path.GetDirectoryName(path)==Path.Combine(Recorder.DefaultRoot,"reports",StutterReports.Folder)){
                 DateTime seen=DateTime.MinValue;
@@ -189,6 +218,7 @@ internal sealed partial class Dashboard : Form {
                     var changed=File.GetLastWriteTimeUtc(path);if(changed==seen)return;
                     string content=RunReports.Read(path);
                     if(box.Text!=content){int pos=box.SelectionStart;box.Text=content;box.SelectionStart=Math.Min(pos,box.TextLength);}
+                    if(brief!=null)brief.Text=ReportBrief.Read(content,network);
                     if(updateChart!=null)updateChart(content);
                     seen=changed;
                 }catch(IOException){}};
@@ -216,6 +246,11 @@ internal sealed partial class Dashboard : Form {
             };
             actions.Controls.Add(export);
             if(!live){
+                var pack=new Button{Text="导出故障包…"};StyleButton(pack,true);actions.Controls.Add(pack);
+                pack.Click+=(sender,evt)=>{
+                    try{FaultPackage.Preview(window,path,box.Text,(FaultChart.Plot)graph.Tag,graph.Controls.OfType<ComboBox>().Select(c=>c.Text).FirstOrDefault());}
+                    catch(Exception ex){MessageBox.Show(window,ex.Message,"故障包生成失败");}
+                };
                 var delete=new Button{Text="删除报告…"};StyleButton(delete,false);delete.ForeColor=Color.DarkRed;
                 delete.Click+=async (sender,evt)=>{
                     if(MessageBox.Show(window,"永久删除以下历史报告？\n\n"+Path.GetFileName(path)+"\n\n当前运行时间线和已导出的副本会保留。","删除报告",
@@ -241,7 +276,9 @@ internal sealed partial class Dashboard : Form {
                 actions.Controls.Add(delete);
             }
             window.Controls.Add(actions);
+            window.ActiveControl=copy;
             window.Show(this);
+            box.Select(0,0);
         }catch(IOException e){MessageBox.Show(e.Message,Text);}
     }
 }

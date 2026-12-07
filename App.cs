@@ -9,8 +9,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("WhereError")]
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
 
 internal sealed class MonitorService : ServiceBase {
     Thread worker;
@@ -34,7 +34,7 @@ internal static class App {
     internal static readonly int ShowWindowMessage=RegisterWindowMessage("WhereError.ShowDashboard.1");
     internal const string ServiceName="WhereError";
     internal static readonly string InstallDir=Path.GetDirectoryName(Recorder.DefaultRoot);
-    internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-3.7");
+    internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-3.11");
     internal static readonly string Installed=Path.Combine(RuntimeDir,"WhereError.exe");
     internal static bool HasSensors(){
         using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors"))return k!=null && File.Exists(Path.Combine(RuntimeDir,"setup-complete"));
@@ -57,11 +57,17 @@ internal static class App {
         var info=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"sc.exe"),args){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true};
         using(var p=Process.Start(info)){string output=p.StandardOutput.ReadToEnd();p.WaitForExit();if(p.ExitCode!=0)throw new IOException(output);}
     }
+    static void TrayStartup(bool enabled){
+        string linkPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup),"WhereError.lnk");
+        if(!enabled){File.Delete(linkPath);return;}
+        dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+        dynamic link=shell.CreateShortcut(linkPath);link.TargetPath=Installed;link.Arguments="--tray";link.WorkingDirectory=RuntimeDir;link.Save();
+    }
     static void Configure(string command){
         if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
             throw new UnauthorizedAccessException("配置系统服务需要管理员权限。");
         if(command=="enable" || command=="disable"){
-            Sc("config WhereError start= "+(command=="enable"?"auto":"demand"));return;
+            Sc("config WhereError start= "+(command=="enable"?"auto":"demand"));TrayStartup(command=="enable");return;
         }
         bool installing=command=="install";
         if(installing){
@@ -91,6 +97,7 @@ internal static class App {
             string shortcut=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),"WhereError.lnk");
             dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
             dynamic link=shell.CreateShortcut(shortcut);link.TargetPath=Installed;link.Save();
+            TrayStartup(Automatic());
             command=resumeRecording?"start":"installed";
         }
         using(var service=new ServiceController(ServiceName)){
@@ -100,6 +107,7 @@ internal static class App {
             if(command=="stop" && HasSensors())StopService(SensorService.NameOnSystem);
             if(command=="remove"){
                 if(service.Status!=ServiceControllerStatus.Stopped){service.Stop();service.WaitForStatus(ServiceControllerStatus.Stopped,TimeSpan.FromSeconds(20));}
+                TrayStartup(false);
                 Sc("delete WhereError");
                 using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors"))
                     if(key!=null){StopService(SensorService.NameOnSystem);Sc("delete WhereErrorSensors");}
@@ -109,7 +117,8 @@ internal static class App {
         }
     }
     [STAThread] static int Main(string[] args){
-        if(args.Length>0){
+        bool trayOnly=args.Length==1 && args[0]=="--tray";
+        if(args.Length>0 && !trayOnly){
             if(args[0]=="delete-report" && args.Length==2){
                 try{ReportFiles.Delete(Recorder.DefaultRoot,args[1]);return 0;}
                 catch(Exception e){MessageBox.Show(e.Message,"WhereError",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
@@ -124,9 +133,9 @@ internal static class App {
         }
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         bool first;
-        using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v3.7",out first)){
-            if(!first){PostMessage(new IntPtr(0xffff),ShowWindowMessage,IntPtr.Zero,IntPtr.Zero);return 0;}
-            Application.Run(new Dashboard());
+        using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v3.11",out first)){
+            if(!first){if(!trayOnly)PostMessage(new IntPtr(0xffff),ShowWindowMessage,IntPtr.Zero,IntPtr.Zero);return 0;}
+            Application.Run(new Dashboard(!trayOnly,trayOnly));
         }
         return 0;
     }

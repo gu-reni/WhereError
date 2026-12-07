@@ -101,6 +101,7 @@ internal static class FaultChart {
                 model=Parse(path,text+"\n"+context);
             }
         }
+        host.Tag=model;
         while(host.Controls.Count>0)host.Controls[0].Dispose();
         host.Padding=new Padding(12);host.BackColor=Color.White;
         if(model.marker==default(DateTime) || model.series.Count==0){
@@ -112,6 +113,24 @@ internal static class FaultChart {
         selector.SelectedIndexChanged+=(o,e)=>{chart.key=selector.Text;chart.Invalidate();};
         selector.SelectedIndex=0;
         host.Controls.Add(chart);host.Controls.Add(selector);
+    }
+    internal static double GapLimit(string key){return key.StartsWith("帧")?0.35:key.Contains("延迟")?8:12;}
+    internal static IEnumerable<Tuple<double,double>> Gaps(IEnumerable<double> offsets,double from,double to,double limit){
+        double previous=from;
+        foreach(double t in offsets){
+            if(t<from || t>to)continue;
+            if(t-previous>limit)yield return Tuple.Create(previous,t);
+            previous=t;
+        }
+        if(to-previous>limit)yield return Tuple.Create(previous,to);
+    }
+    internal static byte[] Picture(Plot plot,string key){
+        using(var chart=new Canvas(plot){key=key,Size=new Size(1000,500)})
+        using(var bitmap=new Bitmap(chart.Width,chart.Height))
+        using(var output=new MemoryStream()){
+            chart.DrawToBitmap(bitmap,new Rectangle(Point.Empty,chart.Size));
+            bitmap.Save(output,System.Drawing.Imaging.ImageFormat.Png);return output.ToArray();
+        }
     }
     sealed class Canvas:Control{
         readonly Plot plot;
@@ -125,12 +144,19 @@ internal static class FaultChart {
             bool frame=key.StartsWith("帧");
             double before=frame?5:plot.machine?300:120, after=frame?1:plot.machine?30:120;
             var visible=points.Where(p=>(p.Key-plot.marker).TotalSeconds>=-before && (p.Key-plot.marker).TotalSeconds<=after).ToArray();
-            float left=52,top=42,w=Width-left-25,h=Height-top-42;
+            float left=52,top=70,w=Width-left-25,h=Height-top-42;
+            if(h<=0)return;
             double max=visible.Length==0?1:Math.Max(1,Math.Ceiling(visible.Max(p=>p.Value)*1.08));
             Func<double,float> x=t=>left+(float)((t+before)/(before+after))*w;
             using(var grid=new Pen(Color.Gainsboro))
             using(var signal=new Pen(Color.FromArgb(24,112,108),2))
             using(var marker=new Pen(Color.Firebrick,1.5f)){
+                foreach(var gap in Gaps(visible.Select(p=>(p.Key-plot.marker).TotalSeconds),-before,after,GapLimit(key)))
+                    g.FillRectangle(Brushes.Gainsboro,x(gap.Item1),top,x(gap.Item2)-x(gap.Item1),h);
+                var previous=visible.LastOrDefault(p=>p.Key<=plot.marker);
+                string lastValue=previous.Key==default(DateTime)?"标线前无有效读数":
+                    "标线前最近读数 "+previous.Value.ToString("0.##")+"，距标线 "+(plot.marker-previous.Key).TotalSeconds.ToString("0.###")+" 秒";
+                g.DrawString(key+"　"+lastValue+"　灰色：缺少有效读数",Font,Brushes.DimGray,left,37);
                 for(int i=0;i<=4;i++){
                     float y=top+h*(4-i)/4;g.DrawLine(grid,left,y,left+w,y);
                     g.DrawString((max*i/4).ToString("0.#"),Font,Brushes.DimGray,0,y-8);
@@ -142,7 +168,7 @@ internal static class FaultChart {
                 foreach(var point in visible){
                     var pos=new PointF(x((point.Key-plot.marker).TotalSeconds),top+h-(float)(point.Value/max)*h);
                     double gap=(point.Key-last).TotalSeconds;
-                    if(last!=DateTime.MinValue && gap<=(frame?0.35:key.Contains("延迟")?8:12))g.DrawLine(signal,prior,pos);
+                    if(last!=DateTime.MinValue && gap<=GapLimit(key))g.DrawLine(signal,prior,pos);
                     g.FillEllipse(Brushes.Teal,pos.X-2,pos.Y-2,4,4);prior=pos;last=point.Key;
                 }
                 g.DrawString("−"+before+" 秒",Font,Brushes.DimGray,left,top+h+8);

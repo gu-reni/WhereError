@@ -39,6 +39,7 @@ internal sealed class StutterReports {
             var r=rounds.Last();
             evidence=(evidence==null?"":evidence+"\r\n")+RunReports.Stamp(r.at)+"　网络探测波动　两个公网目标连续两轮同时恶化。最近一轮 "+
                 NetworkMonitor.Delay(r.first)+" / "+NetworkMonitor.Delay(r.second)+"，网关 "+NetworkMonitor.Delay(r.gateway)+"。";
+            evidence+="\r\n本次判断　"+ReportBrief.Network(rounds,traffic);
             lastNetwork=now;
         }
         if(evidence==null)return;
