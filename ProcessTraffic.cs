@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -13,6 +13,9 @@ public sealed class TrafficRate {
     public double down {get;set;}
 }
 public sealed class TrafficWindow {
+    public long frameEndUtc {get;set;}
+    public long frameProcessStart {get;set;}
+    public int framePid {get;set;}
     public long frameUtc {get;set;}
     public string frameEvidence {get;set;}
     public long start {get;set;}
@@ -93,14 +96,31 @@ internal static class ProcessTraffic {
         return window;
     }
     internal static string FrameEvidence(List<long> stamps){
+        long start,end;return FrameEvidence(stamps,false,out start,out end);
+    }
+    internal static string FrameEvidence(List<long> stamps,bool focused,out long start,out long end){
+        start=end=0;
         if(stamps.Count<45)return null;
         stamps.Sort();
-        var gaps=stamps.Zip(stamps.Skip(1),(a,b)=>(b-a)/10000.0).OrderBy(g=>g).ToArray();
-        double median=gaps[gaps.Length/2];
+        var gaps=stamps.Zip(stamps.Skip(1),(a,b)=>(b-a)/10000.0).ToArray();
+        double median=gaps.OrderBy(g=>g).ElementAt(gaps.Length/2);
         if(median<1 || median>40)return null;
-        var slow=gaps.Where(ms=>ms>=Math.Max(65,median*3) && ms<=500).ToArray();
-        if(slow.Length<2)return null;
-        return "帧提交间隔中位数 "+median.ToString("0.#")+" ms，出现 "+slow.Length+" 次长帧，最长 "+slow.Last().ToString("0.#")+" ms。";
+        int slow=0;bool freeze=false;
+        for(int i=0;i<gaps.Length;i++){
+            double ms=gaps[i];
+            if(ms<Math.Max(65,median*3))continue;
+            if(ms>=500){
+                if(!focused || i<3 || i+3>=gaps.Length)continue;
+                bool stable=true;
+                for(int n=1;n<=3;n++)if(gaps[i-n]<=0 || gaps[i+n]<=0 || gaps[i-n]>median*2 || gaps[i+n]>median*2)stable=false;
+                if(!stable)continue;
+                freeze=true;
+            }
+            slow++;
+            if(stamps[i+1]-stamps[i]>end-start){start=stamps[i];end=stamps[i+1];}
+        }
+        if(!freeze && slow<2)return null;
+        return (freeze?"前台画面冻结线索。":"")+"帧提交间隔中位数 "+median.ToString("0.#")+" ms，出现 "+slow+" 次长帧，最长 "+((end-start)/10000.0).ToString("0.#")+" ms。";
     }
     internal static void MeasureFrames(WaitHandle stop,TrafficWindow result){
         var dxgi=new Guid("ca11c036-0102-4a2d-a6ad-f03cfed5d3c9");
@@ -120,15 +140,26 @@ internal static class ProcessTraffic {
         var window=new TrafficWindow();
         Trace(stop,"WhereError.FrameRates",dxgi,2,4000,receive,window);
         if(window.status!=null)return;
+        var sessions=new Dictionary<int,Tuple<int,long>>();
         foreach(var chain in chains.OrderByDescending(c=>c.Value.Count)){
-            string evidence=FrameEvidence(chain.Value);
+            long begin,end;
+            string evidence=FrameEvidence(chain.Value,true,out begin,out end);
             if(evidence==null)continue;
             try{using(var proc=Process.GetProcessById(chain.Key.Item1)){
                 string name=proc.ProcessName;
                 if(proc.SessionId==0 || name.Equals("dwm",StringComparison.OrdinalIgnoreCase) ||
                     name.Equals("explorer",StringComparison.OrdinalIgnoreCase) || proc.StartTime.ToUniversalTime().Ticks>window.start)continue;
                 // ProcessTrace delivers UTC FILETIME when raw timestamps are disabled.
-                result.frameUtc=DateTime.FromFileTimeUtc(chain.Value.Last()).Ticks;
+                Tuple<int,long> focus;
+                if(!sessions.TryGetValue(proc.SessionId,out focus))sessions[proc.SessionId]=focus=ForegroundTracker.Read(proc.SessionId);
+                bool focused=focus!=null && focus.Item1==proc.Id && focus.Item2<=DateTime.FromFileTimeUtc(chain.Value.First()).Ticks;
+                if(focus!=null && !focused)continue;
+                evidence=FrameEvidence(chain.Value,focused,out begin,out end);
+                if(evidence==null)continue;
+                result.frameUtc=DateTime.FromFileTimeUtc(begin).Ticks;
+                result.frameEndUtc=DateTime.FromFileTimeUtc(end).Ticks;
+                result.framePid=proc.Id;
+                result.frameProcessStart=proc.StartTime.ToUniversalTime().Ticks;
                 result.frameEvidence=name+"（PID "+proc.Id+"） "+evidence;
                 // Preserve peak intervals per 100 ms only for a detected incident.
                 var points=chain.Value.Zip(chain.Value.Skip(1),(a,b)=>new {time=b,ms=(b-a)/10000.0})

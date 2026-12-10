@@ -1,11 +1,25 @@
 <p align="center"><img src="WhereError.png" width="84" alt="WhereError 图标"></p>
 <h1 align="center">WhereError</h1>
 <p align="center">游戏卡顿、闪退或电脑突然重启？查看故障发生前的网络状态、硬件读数和 Windows 事件。</p>
-<p align="center"><a href="https://github.com/gu-reni/WhereError/releases/download/v1.4/WhereError.exe"><strong>下载 WhereError 1.4 · Windows x64</strong></a></p>
+<p align="center"><a href="https://github.com/gu-reni/WhereError/releases/download/v1.5/WhereError.exe"><strong>下载 WhereError 1.5 · Windows x64</strong></a></p>
 
 WhereError 是一款中文 Windows 托盘工具。它在后台记录硬件读数和软件故障。游戏闪退后可以立即查看崩溃报告；整机意外重启后，可以对照最后几分钟的采样和 Windows 系统事件。你可以复制报告，把故障前后的情况发给帮你排查的人。
 
-## 界面预览
+## v1.5 界面预览
+
+**游戏冻结曲线**　这个示例中，两次帧提交相隔 850 毫秒。粉色区间标出停顿的起止，灰色表示缺少有效读数。
+
+![游戏冻结曲线，标出 850 毫秒的帧提交间隔](WhereError-freeze.png)
+
+**按日期查看历史**　在首页打开历史报告，展开月份和日期即可查看当天的记录。双击某份报告可以查看详情。
+
+![按月份和日期分组的游戏卡顿与整机报告](WhereError-history.png)
+
+**异常重启对比**　在整机报告中打开「重启对比」，查看本次与此前最多三次异常重启的线索。示例中两次蓝屏都出现了停止码 0x116。
+
+![异常重启对比，显示停止码、末次温度和重复线索](WhereError-reboot-comparison.png)
+
+### 运行概览与故障包
 
 **运行概览**显示记录状态、温度和最近一次异常。点击异常即可查看当时的诊断。
 
@@ -20,6 +34,13 @@ WhereError 是一款中文 Windows 托盘工具。它在后台记录硬件读数
 ![故障包预览与隐私选项](WhereError-package.png)
 
 *以上截图均使用演示数据。*
+
+## v1.5 更新
+
+- 首页的「按日期查看历史」按月、日汇总已有报告。同一游戏进程的重复卡顿共用一份报告，时间表保留各次异常，最近一次附带前后两分钟的现场记录。
+- 前台 DXGI 应用在稳定出帧之间出现至少 500 毫秒的停顿并恢复时，报告记录冻结线索和起止时间。加载也可能触发长间隔。间歇采样可能错过窗口之外的卡顿，持续黑屏或未恢复的冻结也可能无法确认。
+- 故障曲线标出最长帧间隔或首轮异常网络探测。脱敏包保留时长、长帧次数、采样缺口和同期带宽数字。
+- 新生成的整机异常报告并列显示本次和最多三次先前异常重启的停止码、硬件或驱动线索与末次可用温度。
 
 ## v1.4 更新
 

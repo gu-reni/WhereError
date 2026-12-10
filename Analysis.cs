@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Globalization;
@@ -164,6 +164,7 @@ internal static class Analysis {
         string reports=Directory.CreateDirectory(Path.Combine(root,"reports")).FullName;
         string path=Path.Combine(reports,RunReports.FileStamp(boot)+"_启动时发现上次异常中断_整机诊断报告_"+Recorder.BootKey(boot)+".txt");
         var body=new StringBuilder(Report(recovery,history,samples,damaged,boot));
+        body.AppendLine().AppendLine(CompareReboots(reports,path,body.ToString()));
         if(dir!=null){
             string checkpoint=Path.Combine(dir,RunReports.Checkpoint);
             if(File.Exists(checkpoint))body.AppendLine().AppendLine("—— 上次运行报告快照 ——").AppendLine(RunReports.Read(checkpoint));
@@ -183,6 +184,32 @@ internal static class Analysis {
         }
         ReportFiles.Publish(root,path,body.ToString());
         Console.WriteLine(path);
+    }
+    internal static string CompareReboots(string dir,string current,string raw){
+        var text=new StringBuilder("近期异常重启对比（按发现异常的启动时间）");
+        var earlier=Directory.GetFiles(dir,"*_整机诊断报告_*.txt").Where(p=>string.CompareOrdinal(Path.GetFileName(p),Path.GetFileName(current))<0)
+            .OrderByDescending(p=>Path.GetFileName(p),StringComparer.Ordinal).Take(3);
+        var signals=new List<string>();int total=0;
+        foreach(string file in new[]{current}.Concat(earlier)){
+            string content;
+            try{content=file==current?raw:RunReports.Read(file);}catch(IOException){continue;}
+            content=content.Split(new[]{"近期异常重启对比","—— 上次运行报告快照"},StringSplitOptions.None)[0];
+            var lines=content.Split('\n').Select(l=>l.Trim()).ToArray();
+            var code=System.Text.RegularExpressions.Regex.Match(content,@"已确认：Windows 报告蓝屏，停止码 (0x[A-Fa-f0-9]+)");
+            var clues=new List<string>();
+            if(code.Success)clues.Add("蓝屏 "+code.Groups[1].Value);
+            if(lines.Any(l=>l.StartsWith("已确认：Kernel-Power")))clues.Add("临界温度关机");
+            if(lines.Any(l=>l.StartsWith("硬件线索：存在 WHEA")))clues.Add("WHEA");
+            if(lines.Any(l=>l.StartsWith("有迹象：上次会话记录过显示驱动")))clues.Add("显示驱动超时");
+            signals.AddRange(clues);total++;
+            text.AppendLine().Append(file==current?"本次　":"之前　").Append(Path.GetFileName(file).Substring(0,19).Replace('_',' ')).Append("　")
+                .Append(clues.Count==0?"原因未定":string.Join(" / ",clues)).Append("　")
+                .Append(lines.FirstOrDefault(l=>l.StartsWith("CPU 温度（最后可用）"))??"末次温度不可用");
+        }
+        if(total==1)text.AppendLine().Append("尚无更早的异常重启报告可对照。");
+        foreach(var same in signals.GroupBy(c=>c).Where(g=>g.Count()>1))
+            text.AppendLine().Append("重复线索　").Append(same.Key).Append(" 出现在 ").Append(total).Append(" 次中的 ").Append(same.Count()).Append(" 次。");
+        return text.ToString();
     }
     internal static void Schedule(string root,DateTime boot){
         new Thread(delegate(){

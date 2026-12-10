@@ -1,3 +1,4 @@
+﻿using System.Diagnostics;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -33,7 +34,7 @@ internal sealed class SensorService : ServiceBase {
                 long now=DateTime.UtcNow.Ticks;
                 window=new TrafficWindow{start=now,end=now,status="进程流量统计暂不可用。"+e.Message};
             }
-            if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window);}catch(Exception e){window.status=(window.status+" 帧采样暂不可用。"+e.Message).Trim();}
+            if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window);}catch(Exception e){Trace.WriteLine("帧采样暂不可用。"+e.Message);}
             lastTraffic=window;
         }while(!stop.WaitOne(22000));
     }

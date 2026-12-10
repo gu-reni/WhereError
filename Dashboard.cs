@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.ComponentModel;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -85,11 +85,11 @@ internal sealed partial class Dashboard : Form {
                 string recentCaption;
                 var paths=ReportFiles.Reports(Recorder.DefaultRoot).OrderByDescending(p=>Path.GetFileName(p),StringComparer.Ordinal).ToArray();
                 latestIncidentPath=FaultChart.Latest(paths,out recentCaption);
-                var recent=paths.Take(8).ToArray();
+                var recent=paths.OrderByDescending(p=>Path.GetFileName(p).Contains("_游戏会话_")?File.GetLastWriteTime(p).ToString("yyyy-MM-dd_HH-mm-ss"):Path.GetFileName(p),StringComparer.Ordinal).Take(8).ToArray();
                 if(!recentList.Items.Cast<ListViewItem>().Select(i=>i.Tag as string).SequenceEqual(recent)){
                     recentList.BeginUpdate();recentList.Items.Clear();
                     foreach(var item in recent){
-                        string[] parts=FaultChart.Caption(item).Split(new[]{'　'},2);
+                        string[] parts=FaultChart.ArchiveCaption(item).Split(new[]{'　'},2);
                         var row=new ListViewItem(parts[0]){Tag=item};row.SubItems.Add(parts.Length>1?parts[1]:"故障报告");recentList.Items.Add(row);
                     }
                     recentList.EndUpdate();
@@ -102,7 +102,7 @@ internal sealed partial class Dashboard : Form {
                 if(category.SelectedIndex==2)folder=Path.Combine(folder,StutterReports.Folder);
                 if(app)folder=Path.Combine(folder,RunReports.AppFolder);
                 reportPaths=Directory.Exists(folder)?Directory.GetFiles(folder,"*.txt",app?SearchOption.AllDirectories:SearchOption.TopDirectoryOnly).OrderByDescending(p=>Path.GetFileName(p)).ToArray():new string[0];
-                string[] names=reportPaths.Select(Path.GetFileNameWithoutExtension).ToArray();
+                string[] names=reportPaths.Select(p=>Path.GetFileName(p).Contains("_游戏会话_")?FaultChart.ArchiveCaption(p):Path.GetFileNameWithoutExtension(p)).ToArray();
                 if(names.Length==0)names=new[]{app?"暂无软件故障报告":category.SelectedIndex==2?"暂无自动检测到的卡顿":"暂无整机异常中断报告"};
                 if(!incidents.Items.Cast<string>().SequenceEqual(names)){
                     string selected=incidents.Text;incidents.Items.Clear();incidents.Items.AddRange(names);
@@ -208,7 +208,14 @@ internal sealed partial class Dashboard : Form {
                     brief=new Label{AutoSize=false,Dock=DockStyle.Fill,ForeColor=charcoal,Font=new Font(Font.FontFamily,12),Text=ReportBrief.Read(box.Text,network)};
                     intro.Controls.Add(brief);tabs.TabPages.Add(intro);original.Text="详细报告";
                 }
-                if(!live)tabs.TabPages.Add(graph);tabs.TabPages.Add(original);window.Controls.Add(tabs);
+                if(!live && Path.GetFileName(path).Contains("_整机诊断报告_")){
+                    string[] sections=box.Text.Split(new[]{"近期异常重启对比"},2,StringSplitOptions.None);
+                    string comparison=sections.Length==2?"近期异常重启对比"+sections[1].Split(new[]{"—— 上次运行报告快照","上次会话软件事件索引"},StringSplitOptions.None)[0]:
+                        Analysis.CompareReboots(Path.GetDirectoryName(path),path,box.Text);
+                    var comparisonPage=new TabPage("重启对比");
+                    comparisonPage.Controls.Add(new TextBox{Text=comparison.Trim(),Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,Font=Font});
+                    tabs.TabPages.Add(graph);tabs.TabPages.Add(comparisonPage);
+                }else if(!live)tabs.TabPages.Add(graph);tabs.TabPages.Add(original);window.Controls.Add(tabs);
                 if(!live){updateChart=content=>FaultChart.Show(graph,path,content);updateChart(box.Text);}
             }
             if(live || Path.GetDirectoryName(path)==Path.Combine(Recorder.DefaultRoot,"reports",StutterReports.Folder)){

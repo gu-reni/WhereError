@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -17,9 +17,10 @@ internal static class FaultChart {
     static readonly Regex Ping=new Regex(@"(网关|公网 A|/ B) ([\d]+) ms");
     static readonly Regex Frame=new Regex(@"^帧提交间隔峰值 ([\d.]+) ms");
     internal sealed class Plot {
-        internal DateTime marker;
+        internal DateTime marker,spanEnd;
         internal string label;
         internal bool machine,stutter;
+        internal readonly Dictionary<string,List<DateTime>> timeouts=new Dictionary<string,List<DateTime>>();
         internal readonly Dictionary<string,SortedDictionary<DateTime,double>> series=new Dictionary<string,SortedDictionary<DateTime,double>>();
         internal void Add(string key,DateTime t,string raw){
             double value;
@@ -28,6 +29,14 @@ internal static class FaultChart {
             if(!series.TryGetValue(key,out points))series[key]=points=new SortedDictionary<DateTime,double>();
             points[t]=value;
         }
+    }
+    internal static string ArchiveCaption(string path){
+        if(Path.GetFileName(path).Contains("_游戏会话_")){
+            DateTime t;
+            var line=ReportFiles.Summary(path)??"";
+            if(ReadTime(line,"WhereError · 游戏会话　最近卡顿 ",out t))return t.ToString(Format)+"　游戏会话卡顿 · "+line.Split('　').Last();
+        }
+        return Caption(path);
     }
     internal static string Caption(string path){
         string name=Path.GetFileNameWithoutExtension(path);
@@ -38,12 +47,17 @@ internal static class FaultChart {
     }
     internal static string Latest(IEnumerable<string> paths,out string caption){
         string selected=null;DateTime best=DateTime.MinValue;caption=null;
-        foreach(string path in paths.OrderByDescending(p=>Path.GetFileName(p),StringComparer.Ordinal)){
+        foreach(string path in paths){
             string name=Path.GetFileName(path);DateTime time;
             if(name.Length<19 || !DateTime.TryParseExact(name.Substring(0,19),"yyyy-MM-dd_HH-mm-ss",Invariant,DateTimeStyles.None,out time))continue;
             // The filename marks discovery at boot, an upper bound on interruption time.
-            if(time<best)break;
-            string label=Caption(path);
+            if(name.Contains("_游戏会话_")){
+                if(File.GetLastWriteTime(path)<best)continue;
+                var summary=ReportFiles.Summary(path)??"";
+                DateTime last;if(ReadTime(summary,"WhereError · 游戏会话　最近卡顿 ",out last))time=last;
+            }
+            if(time<best)continue;
+            string label=name.Contains("_游戏会话_")?time.ToString(Format)+"　游戏会话卡顿":Caption(path);
             if(name.Contains("_整机诊断报告_")){
                 try{
                     using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
@@ -66,17 +80,29 @@ internal static class FaultChart {
         return line.StartsWith(prefix,StringComparison.Ordinal) && line.Length>=prefix.Length+19 &&
             DateTime.TryParseExact(line.Substring(prefix.Length,19),Format,Invariant,DateTimeStyles.None,out time);
     }
+    static bool Exact(string s,out DateTime t){return DateTime.TryParseExact(s,StutterReports.Clock,Invariant,DateTimeStyles.None,out t);}
     internal static Plot Parse(string path,string text){
         var model=new Plot();
         string file=Path.GetFileName(path);
         model.machine=file.Contains("_整机诊断报告_");model.stutter=file.EndsWith("_自动卡顿线索.txt");
         DateTime stamp;
         if(!model.machine && file.Length>=19 && DateTime.TryParseExact(file.Substring(0,19),"yyyy-MM-dd_HH-mm-ss",Invariant,DateTimeStyles.None,out stamp))model.marker=stamp;
-        model.label=model.machine?"中断时间未知":model.stutter?"卡顿检测":"软件事件";
+        model.label=model.machine?"中断时间未知":model.stutter?"卡顿记录时间（旧版估计）":"软件事件";
         foreach(string line in text.Split('\n').Select(s=>s.TrimEnd('\r'))){
             if(line.StartsWith("—— 上次运行报告快照"))break;
+            if(line.StartsWith("近期异常重启对比"))break;
             if(model.machine && ReadTime(line,"最后有效采样 ",out stamp)){model.marker=stamp;model.label="末次采样（中断时刻未知）";}
             if(model.machine && ReadTime(line,"Windows 6008 估计中断于 ",out stamp)){model.marker=stamp;model.label="估计中断";}
+            if(model.stutter && line.StartsWith(StutterReports.Span)){
+                var pair=line.Substring(StutterReports.Span.Length).Split(new[]{" 至 "},StringSplitOptions.None);
+                DateTime end;
+                if(pair.Length==2 && Exact(pair[0],out stamp) && Exact(pair[1],out end) && end>stamp){
+                    model.marker=stamp;model.spanEnd=end;model.label="最长帧间隔开始";
+                }
+            }
+            if(model.stutter && model.spanEnd==default(DateTime) && line.StartsWith("网络异常首轮　") && Exact(line.Substring("网络异常首轮　".Length),out stamp)){
+                model.marker=stamp;model.label="首轮异常网络探测";
+            }
             var row=Row.Match(line);
             if(!row.Success || !DateTime.TryParseExact(row.Groups[1].Value,new[]{Format,Format+".fff"},Invariant,DateTimeStyles.None,out stamp))continue;
             string body=row.Groups[2].Value;
@@ -86,6 +112,13 @@ internal static class FaultChart {
             }
             if(body.StartsWith("网关 ") && body.Contains("/ 公网 A "))
                 foreach(Match m in Ping.Matches(body))model.Add(m.Groups[1].Value.Replace("/ B","公网 B")+" 延迟 (ms)",stamp,m.Groups[2].Value);
+            if(body.StartsWith("网关 ") && body.Contains("/ 公网 A ")){
+                foreach(Match miss in Regex.Matches(body,@"(网关|公网 A|/ B) 未应答")){
+                    string key=miss.Groups[1].Value.Replace("/ B","公网 B")+" 延迟 (ms)";
+                    List<DateTime> list;if(!model.timeouts.TryGetValue(key,out list))model.timeouts[key]=list=new List<DateTime>();
+                    list.Add(stamp);
+                }
+            }
             var frame=Frame.Match(body);
             if(frame.Success)model.Add("帧提交间隔峰值 (ms)",stamp,frame.Groups[1].Value);
         }
@@ -104,12 +137,12 @@ internal static class FaultChart {
         host.Tag=model;
         while(host.Controls.Count>0)host.Controls[0].Dispose();
         host.Padding=new Padding(12);host.BackColor=Color.White;
-        if(model.marker==default(DateTime) || model.series.Count==0){
+        if(model.marker==default(DateTime) || model.series.Count+model.timeouts.Count==0){
             host.Controls.Add(new Label{Text=(model.marker==default(DateTime)?"":model.label+"　"+model.marker.ToString(Format)+"\r\n")+"报告中缺少可绘制的时序采样。可在「报告原文」查看事件证据。",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});return;
         }
         var chart=new Canvas(model){Dock=DockStyle.Fill};
         var selector=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Top,AccessibleName="曲线指标"};
-        selector.Items.AddRange(model.series.Keys.OrderBy(k=>k.StartsWith("帧")?0:model.stutter && k.StartsWith("公网")?1:k.StartsWith("CPU")?2:3).ToArray());
+        selector.Items.AddRange(model.series.Keys.Union(model.timeouts.Keys).OrderBy(k=>k.StartsWith("帧")?0:model.stutter && k.StartsWith("公网")?1:k.StartsWith("CPU")?2:3).ToArray());
         selector.SelectedIndexChanged+=(o,e)=>{chart.key=selector.Text;chart.Invalidate();};
         selector.SelectedIndex=0;
         host.Controls.Add(chart);host.Controls.Add(selector);
@@ -140,9 +173,9 @@ internal static class FaultChart {
             base.OnPaint(e);
             if(key==null || Width<250 || Height<120)return;
             var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-            var points=plot.series[key];
+            SortedDictionary<DateTime,double> points;if(!plot.series.TryGetValue(key,out points))points=new SortedDictionary<DateTime,double>();
             bool frame=key.StartsWith("帧");
-            double before=frame?5:plot.machine?300:120, after=frame?1:plot.machine?30:120;
+            double before=frame?5:plot.machine?300:120, after=frame?4:plot.machine?30:120;
             var visible=points.Where(p=>(p.Key-plot.marker).TotalSeconds>=-before && (p.Key-plot.marker).TotalSeconds<=after).ToArray();
             float left=52,top=70,w=Width-left-25,h=Height-top-42;
             if(h<=0)return;
@@ -153,17 +186,26 @@ internal static class FaultChart {
             using(var marker=new Pen(Color.Firebrick,1.5f)){
                 foreach(var gap in Gaps(visible.Select(p=>(p.Key-plot.marker).TotalSeconds),-before,after,GapLimit(key)))
                     g.FillRectangle(Brushes.Gainsboro,x(gap.Item1),top,x(gap.Item2)-x(gap.Item1),h);
+                if(frame && plot.spanEnd>plot.marker){
+                    float spanRight=x(Math.Min(after,(plot.spanEnd-plot.marker).TotalSeconds));
+                    g.FillRectangle(Brushes.MistyRose,x(0),top,spanRight-x(0),h);
+                }
                 var previous=visible.LastOrDefault(p=>p.Key<=plot.marker);
                 string lastValue=previous.Key==default(DateTime)?"标线前无有效读数":
                     "标线前最近读数 "+previous.Value.ToString("0.##")+"，距标线 "+(plot.marker-previous.Key).TotalSeconds.ToString("0.###")+" 秒";
-                g.DrawString(key+"　"+lastValue+"　灰色：缺少有效读数",Font,Brushes.DimGray,left,37);
+                g.DrawString(key+"　"+lastValue+"　灰：无有效读数　"+(key.Contains("延迟")?"×：探测未应答":frame?"粉：已观测长帧":""),Font,Brushes.DimGray,left,37);
                 for(int i=0;i<=4;i++){
                     float y=top+h*(4-i)/4;g.DrawLine(grid,left,y,left+w,y);
                     g.DrawString((max*i/4).ToString("0.#"),Font,Brushes.DimGray,0,y-8);
                 }
+                List<DateTime> misses;
+                if(plot.timeouts.TryGetValue(key,out misses))foreach(var miss in misses){
+                    double offset=(miss-plot.marker).TotalSeconds;if(offset< -before || offset>after)continue;
+                    float px=x(offset);g.DrawLine(Pens.DarkOrange,px-3,top+h-6,px+3,top+h);g.DrawLine(Pens.DarkOrange,px+3,top+h-6,px-3,top+h);
+                }
                 float mid=x(0);marker.DashStyle=DashStyle.Dash;
                 g.DrawLine(marker,mid,top,mid,top+h);
-                g.DrawString(plot.label+"　"+plot.marker.ToString("HH:mm:ss"),Font,Brushes.Firebrick,left,10);
+                g.DrawString(plot.label+"　"+plot.marker.ToString("HH:mm:ss.fff")+(frame && plot.spanEnd>plot.marker?" 至 "+plot.spanEnd.ToString("HH:mm:ss.fff"):""),Font,Brushes.Firebrick,left,10);
                 PointF prior=PointF.Empty;DateTime last=DateTime.MinValue;
                 foreach(var point in visible){
                     var pos=new PointF(x((point.Key-plot.marker).TotalSeconds),top+h-(float)(point.Value/max)*h);

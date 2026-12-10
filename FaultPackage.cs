@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -17,11 +17,13 @@ internal static class FaultPackage {
     // Construct the shareable report from numeric samples and known evidence types.
     // Raw event fields, hardware labels and archive names may contain arbitrary user text.
     internal static Dictionary<string,byte[]> Build(string path,string raw,FaultChart.Plot source,string selected,bool hide){
-        var model=new FaultChart.Plot{machine=source.machine,stutter=source.stutter,marker=source.marker,label=source.label};
+        var model=new FaultChart.Plot{machine=source.machine,stutter=source.stutter,spanEnd=source.spanEnd,marker=source.marker,label=source.label};
         var csv=new StringBuilder("本地采样时间,指标,读数\r\n");
         var report=new StringBuilder("WhereError · 故障诊断报告\r\n");
         string kind=model.machine?"整机异常中断":model.stutter?"自动卡顿":Path.GetFileName(path).Contains("无响应")?"软件无响应":"软件崩溃";
-        report.AppendLine(kind).AppendLine(model.marker==default(DateTime)?"故障时间未知":model.label+"　"+model.marker.ToString("yyyy-MM-dd HH:mm:ss"));
+        report.AppendLine(kind).AppendLine(model.marker==default(DateTime)?"故障时间未知":model.label+"　"+model.marker.ToString(StutterReports.Clock));
+        string original=raw;
+        if(model.machine)raw=raw.Split(new[]{"近期异常重启对比","—— 上次运行报告快照"},StringSplitOptions.None)[0];
         if(model.stutter){string category;ReportBrief.Read(raw,false,out category);report.AppendLine(category);report.AppendLine("厂商服务端　未验证。");}
         foreach(Match m in Regex.Matches(raw,@"(?m)^(?:异常代码\s+|[^\r\n]{0,48}停止码\s+)(?:0x)?([a-fA-F0-9]{1,8})\b").Cast<Match>().GroupBy(m=>m.Groups[1].Value).Select(g=>g.First()))
             report.AppendLine((model.machine?"停止码":"异常代码")+"　0x"+m.Groups[1].Value);
@@ -32,6 +34,20 @@ internal static class FaultPackage {
         if(raw.Contains("WER 1001 #"))report.AppendLine("Windows 错误报告登记了蓝屏转储。");
         if(raw.Contains("显示驱动曾超时并恢复"))report.AppendLine("显示驱动曾超时并恢复。");
         if(raw.Contains("WHEA"))report.AppendLine("报告中含有 WHEA 硬件事件线索。");
+        if(model.spanEnd>model.marker)report.AppendLine("帧提交恢复　"+model.spanEnd.ToString(StutterReports.Clock));
+        int sessions=Regex.Matches(raw,@"(?m)^卡顿记录　\d{4}-").Count;
+        if(sessions>0)report.AppendLine("会话异常窗口数 "+sessions);
+        const string number=@"\d+(?:[.,]\d+)?";
+        foreach(Match value in Regex.Matches(raw,@"(?m)^(?:最长帧间隔 "+number+" ms|进程上行 "+number+" Mbps，进程下行 "+number+" Mbps|网卡上行 "+number+" Mbps，网卡下行 "+number+@" Mbps|最近五分钟样本数 \d+，采样间隔超过 8 秒的缺口 \d+)\r?$"))
+            report.AppendLine(value.Value.TrimEnd());
+        const string delay=@"(?:\d+ ms|未应答|不可测)";
+        foreach(Match value in Regex.Matches(raw,@"(?m)^异常轮次　网关 "+delay+"，公网 A "+delay+"，公网 B "+delay+@"\r?$"))
+            report.AppendLine(value.Value.TrimEnd());
+        foreach(Match value in Regex.Matches(raw,@"错误计数增加 (\d+)，丢弃计数增加 (\d+)"))
+            report.AppendLine("网卡错误增量 "+value.Groups[1].Value+"，丢弃增量 "+value.Groups[2].Value);
+        foreach(Match value in Regex.Matches(raw,@"帧提交间隔中位数 ("+number+@") ms，出现 (\d+) 次长帧，最长 ("+number+@") ms。").Cast<Match>().GroupBy(m=>m.Value).Select(g=>g.First()))
+            report.AppendLine(value.Value);
+        if(raw.Contains("异常探测时刻在进程采样窗口之外"))report.AppendLine("进程采样未覆盖异常探测。");
         string chartKey=null;int power=0;
         foreach(var item in source.series){
             string key=item.Key;
@@ -44,13 +60,19 @@ internal static class FaultPackage {
             if(prior.Key!=default(DateTime))report.AppendLine(key+"　标线前最近读数 "+prior.Value.ToString("0.##")+"，距标线 "+(model.marker-prior.Key).TotalSeconds.ToString("0.###")+" 秒");
         }
         var files=new Dictionary<string,byte[]>();
-        if(chartKey==null)chartKey=model.series.Keys.FirstOrDefault();
+        foreach(var item in source.timeouts.Where(p=>PublicMetrics.Contains(p.Key))){
+            model.timeouts[item.Key]=item.Value;
+            foreach(var at in item.Value.Distinct())csv.AppendLine(at.ToString(StutterReports.Clock)+","+item.Key+",未应答");
+            report.AppendLine(item.Key+"　未应答 "+item.Value.Distinct().Count()+" 轮");
+            if(item.Key==selected)chartKey=selected;
+        }
+        if(chartKey==null)chartKey=model.series.Keys.Concat(model.timeouts.Keys).FirstOrDefault();
         if(chartKey!=null && model.marker!=default(DateTime)){
             files[ImageFile]=FaultChart.Picture(model,chartKey);
             report.AppendLine("附图指标　"+chartKey+"。灰色范围缺少有效读数。");
         }else report.AppendLine("缺少绘图所需的时间或采样，本包没有曲线图片。");
         report.AppendLine("采样文件包含该次报告可绘制的各指标及其时间。");
-        files[Summary]=Utf8.GetBytes(hide?report.ToString():raw);
+        files[Summary]=Utf8.GetBytes(hide?report.ToString():original);
         files[Samples]=Utf8.GetPreamble().Concat(Utf8.GetBytes(csv.ToString())).ToArray();
         return files;
     }

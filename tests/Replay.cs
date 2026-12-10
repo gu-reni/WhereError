@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Diagnostics;
@@ -17,6 +17,11 @@ internal static class Replay {
         try{Run(args);return 0;}catch(Exception e){Console.Error.WriteLine(e.GetType().FullName+" "+e.Message);Console.Error.WriteLine(e.StackTrace);return 1;}
     }
     static void Run(string[] args){
+        if(args.Length==2 && args[0]=="release-previews"){
+            Application.EnableVisualStyles();
+            using(var dashboard=new Dashboard(false)){dashboard.ShowInTaskbar=false;dashboard.Show();dashboard.SaveReleasePreviews(args[1]);}
+            return;
+        }
         if(args.Length==1 && args[0]=="network-live"){LiveNetwork();return;}
         if(args.Length==1 && args[0]=="network-report"){LiveReport();return;}
         Check(IncidentDetails.Event6008Time("00000000000000000000000000000000EA070B0000001D000B001B001C008600")==new DateTime(2026,11,29,11,27,28,134,DateTimeKind.Utc) &&
@@ -30,6 +35,11 @@ internal static class Replay {
         var stamps=new List<long>{0};
         for(int i=1;i<100;i++)stamps.Add(stamps.Last()+(i==21 || i==45?90:16)*10000L);
         Check(ProcessTraffic.FrameEvidence(stamps)!=null && ProcessTraffic.FrameEvidence(stamps.Take(20).ToList())==null,"repeated long frames with an established baseline");
+        var frozen=new List<long>{0};
+        for(int i=1;i<85;i++)frozen.Add(frozen.Last()+(i==45?850:16)*10000L);
+        long begin,end;
+        Check(ProcessTraffic.FrameEvidence(frozen,true,out begin,out end)!=null && begin==frozen[44] && end==frozen[45],"single foreground freeze uses actual bracketing frames");
+        Check(ProcessTraffic.FrameEvidence(frozen,false,out begin,out end)==null && ProcessTraffic.FrameEvidence(frozen.Take(46).ToList(),true,out begin,out end)==null,"unverified focus and missing recovery cannot confirm a freeze");
         var probes=Rounds(2,30,35);
         probes[4].first=probes[5].first=220;probes[4].second=probes[5].second=-1;
         Check(StutterReports.NetworkSpike(probes),"two paired internet spikes after stable probes");
@@ -46,6 +56,10 @@ internal static class Replay {
         Check(!FaultChart.Gaps(new double[]{-4,0,5},-5,6,8).Any(),"ordinary sampling cadence stays unshaded");
         string secret=@"DOMAIN\PrivateTester　C:\Users\PrivateTester\Secret Folder　\\server\share";
         graph.Add(secret+" (W)",graph.marker,"58");
+        string numeric="进程上行 2.75 Mbps，进程下行 0.12 Mbps\n网卡上行 3.2 Mbps，网卡下行 0.45 Mbps\n异常轮次　网关 3 ms，公网 A 未应答，公网 B 290 ms";
+        var safeNet=FaultPackage.Build(examplePath,numeric+"\n进程上行 4 Mbps，进程下行 2 Mbps "+secret,graph,null,true);
+        string safeNumbers=System.Text.Encoding.UTF8.GetString(safeNet["诊断报告.txt"]);
+        Check(safeNumbers.Contains("2.75 Mbps") && safeNumbers.Contains("公网 B 290 ms") && !safeNumbers.Contains("4 Mbps"),"shareable network evidence accepts only complete numeric rows");
         var bundle=FaultPackage.Build(examplePath,secret+"\n异常代码  c0000005",graph,secret+" (W)",true);
         Check(bundle.Count==3 && bundle.ContainsKey("故障曲线.png") &&
             bundle.Where(f=>!f.Key.EndsWith(".png")).All(f=>!System.Text.Encoding.UTF8.GetString(f.Value).Contains("PrivateTester")) &&
@@ -142,6 +156,26 @@ internal static class Replay {
             Check(RunReports.Read(captured).Contains("后两分钟") && !RunReports.Read(captured).Contains("等待后续"),"automatic report finalized with trailing context");
             ReportFiles.Delete(autoRoot,ReportFiles.Id(autoRoot,captured));
             Check(!File.Exists(captured),"automatic report deletion");
+            auto=new StutterReports(autoRoot);
+            var game=new TrafficWindow{framePid=72,frameProcessStart=before.Ticks,frameUtc=when.AddMilliseconds(-850).Ticks,frameEndUtc=when.Ticks,frameEvidence="ExampleGame（PID 72） 前台画面冻结线索。"};
+            auto.Observe(when,new NetRound[0],game);
+            game.frameUtc=when.AddSeconds(30).Ticks;game.frameEndUtc=game.frameUtc+8500000;
+            auto.Observe(when.AddSeconds(31),new NetRound[0],game);
+            var merged=ReportFiles.Reports(autoRoot).Single();string saved=RunReports.Read(merged);
+            Check(saved.Split(new[]{"卡顿记录　"},StringSplitOptions.None).Length==3,"two freezes in one process lifetime share one report");
+            var focusedPlot=FaultChart.Parse(merged,saved);
+            Check(Math.Abs((focusedPlot.marker-new DateTime(game.frameUtc,DateTimeKind.Utc).ToLocalTime()).TotalMilliseconds)<1 && (focusedPlot.spanEnd-focusedPlot.marker).TotalMilliseconds==850,"latest freeze chart uses measured interval");
+            string safe=System.Text.Encoding.UTF8.GetString(FaultPackage.Build(merged,saved,focusedPlot,null,true)["诊断报告.txt"]);
+            Check(safe.Contains("850 ms") && safe.Contains("会话异常窗口数 2") && !safe.Contains("ExampleGame"),"redaction keeps duration and count without process identity");
+            new StutterReports(autoRoot).Observe(when.AddSeconds(32),new NetRound[0],game);
+            Check(RunReports.Read(merged)==saved,"restarted recorder deduplicates a replayed frame window");
+            game.frameProcessStart=when.Ticks;game.frameUtc+=TimeSpan.TicksPerMinute;game.frameEndUtc+=TimeSpan.TicksPerMinute;
+            auto.Observe(when.AddSeconds(91),new NetRound[0],game);
+            Check(ReportFiles.Reports(autoRoot).Count()==2,"reused PID starts a separate game report");
+            var old=Path.Combine(autoRoot,"2025-11-02_01-00-01_整机诊断报告_x.txt");
+            File.WriteAllText(old,"已确认：Windows 报告蓝屏，停止码 0x116。\n—— 上次运行报告快照 ——\n硬件线索：存在 WHEA 硬件记录。");
+            string compare=Analysis.CompareReboots(autoRoot,Path.Combine(autoRoot,"2026-12-01_01-00-00_整机诊断报告_x.txt"),"没有可归入上次启动的有效采样。");
+            Check(compare.Contains("0x116") && !compare.Contains("WHEA") && compare.Contains("末次温度不可用"),"previous boot comparison excludes nested history and marks missing evidence");
             File.Delete(segment);
             var running=new RunReports(fixture,before);running.Initialize();
             string current=Path.Combine(fixture,RunReports.CurrentName);
@@ -200,10 +234,15 @@ internal static class Replay {
         }
         if(args.Length>0){
             Application.EnableVisualStyles();
+            string endpoint="WhereError.TestFocus."+Guid.NewGuid().ToString("N");
+            using(var tracker=new ForegroundTracker(endpoint)){
+                var state=ForegroundTracker.Read(endpoint);
+                Check(state!=null && state.Item2<=DateTime.UtcNow.Ticks,"interactive tray provides a bounded foreground snapshot through the pipe");
+            }
             using(var page=new TabPage{Size=new Size(720,420)})
             using(var bitmap=new Bitmap(720,420)){
                 FaultChart.Show(page,examplePath,plotData);page.CreateControl();page.DrawToBitmap(bitmap,new Rectangle(0,0,720,420));
-                Check(page.Controls.OfType<ComboBox>().Single().Items.Count==6,"historical report chart renders on demand");
+                Check(page.Controls.OfType<ComboBox>().Single().Items.Count==7,"historical report chart renders on demand");
             }
             using(var window=new Dashboard(false)){
                 window.CreateControl();window.ShowInTaskbar=false;window.Opacity=0;window.Show();
@@ -309,6 +348,61 @@ internal static class Replay {
 
 // Render the release preview with deterministic examples instead of host telemetry.
 internal sealed partial class Dashboard {
+    [System.Runtime.InteropServices.DllImport("user32")]
+    static extern bool PrintWindow(IntPtr window,IntPtr dc,uint flags);
+    static void CaptureRelease(Form view,string path){
+        view.Update();
+        using(var image=new Bitmap(view.ClientSize.Width,view.ClientSize.Height)){
+            using(var g=Graphics.FromImage(image)){
+                IntPtr dc=g.GetHdc();
+                try{if(!PrintWindow(view.Handle,dc,3))throw new IOException("窗口截图失败");}finally{g.ReleaseHdc(dc);}
+            }
+            image.Save(path,System.Drawing.Imaging.ImageFormat.Png);
+        }
+    }
+    internal void SaveReleasePreviews(string destination){
+        refresh.Stop();
+        var root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WhereError-preview-"+Guid.NewGuid())).FullName;
+        try{
+            var dir=Directory.CreateDirectory(Path.Combine(root,"reports")).FullName;
+            var games=Directory.CreateDirectory(Path.Combine(dir,StutterReports.Folder)).FullName;
+            var game=Path.Combine(games,"2026-12-10_19-15-00_游戏会话_演示_自动卡顿线索.txt");
+            var at=new DateTime(2026,12,10,19,24,16,320);
+            var data=new System.Text.StringBuilder("WhereError · 游戏会话　最近卡顿 2026-12-10 19:24:16.320　ExampleGame\r\n");
+            data.AppendLine("应用帧提交波动　ExampleGame（PID 2048） 前台画面冻结线索。");
+            data.AppendLine("帧异常区间　2026-12-10 19:24:16.320 至 2026-12-10 19:24:17.170");
+            for(int i=-15;i<=22;i++){
+                if(i>0 && i<9)continue;
+                var time=i==9?at.AddMilliseconds(850):at.AddMilliseconds(100*i);
+                data.AppendLine(time.ToString(StutterReports.Clock)+"  帧提交间隔峰值 "+(i==9?850:16+Math.Abs(i)%3)+" ms");
+            }
+            File.WriteAllText(game,data.ToString());ReadReport(game,false);
+            using(var view=OwnedForms.Single()){
+                view.Controls.OfType<TabControl>().Single().SelectedIndex=1;
+                view.Width=1160;
+                CaptureRelease(view,Path.Combine(destination,"WhereError-freeze.png"));
+            }
+            string machine=null;
+            foreach(string day in new[]{"2026-11-28","2026-12-07","2026-12-09","2026-12-10"}){
+                machine=Path.Combine(dir,day+"_20-12-04_启动时发现上次异常中断_整机诊断报告_演示.txt");
+                string cause=day.EndsWith("07")?"硬件线索：存在 WHEA 硬件记录。":day.EndsWith("28")?"已确认：Windows 报告上次异常中断。具体原因未定。":"已确认：Windows 报告蓝屏，停止码 0x116。\r\n有迹象：上次会话记录过显示驱动超时并恢复。";
+                File.WriteAllText(machine,cause+"\r\nCPU 温度（最后可用） 62 °C；GPU 温度（最后可用） 71 °C");
+            }
+            ReadReport(machine,false);
+            using(var view=OwnedForms.Single()){
+                var tabs=view.Controls.OfType<TabControl>().Single();
+                tabs.SelectedTab=tabs.TabPages.Cast<TabPage>().Single(t=>t.Text=="重启对比");
+                view.Width=1160;
+                CaptureRelease(view,Path.Combine(destination,"WhereError-reboot-comparison.png"));
+            }
+            BeginInvoke(new Action(()=>{
+                var archive=OwnedForms.Single();
+                try{archive.Controls.OfType<TreeView>().Single().ExpandAll();CaptureRelease(archive,Path.Combine(destination,"WhereError-history.png"));}
+                finally{archive.Close();}
+            }));
+            ShowArchive(root);
+        }finally{Directory.Delete(root,true);}
+    }
     internal void CheckReportSelection(){
         var file=Path.GetTempFileName();
         try{

@@ -1,3 +1,4 @@
+﻿using System.Linq;
 using System;
 using System.Drawing;
 using System.Reflection;
@@ -9,6 +10,25 @@ internal sealed partial class Dashboard {
     static readonly Color muted=Color.FromArgb(77,97,94);
 
     readonly Label cpuValue=new Label(),gpuValue=new Label(),countValue=new Label();
+    void ShowArchive(string root=null){
+        using(var window=new Form{Text="历史报告 · 按日期",StartPosition=FormStartPosition.CenterParent,Width=780,Height=560,Font=Font})
+        using(var tree=new TreeView{Dock=DockStyle.Fill,HideSelection=false,FullRowSelect=true}){
+            var rows=ReportFiles.Reports(root??Recorder.DefaultRoot).Select(p=>new {path=p,title=FaultChart.ArchiveCaption(p)}).OrderByDescending(r=>r.title,StringComparer.Ordinal);
+            foreach(var month in rows.GroupBy(r=>r.title.Length>=7?r.title.Substring(0,7):"日期未知")){
+                var parent=tree.Nodes.Add(month.Key+"（"+month.Count()+" 份）");
+                foreach(var day in month.GroupBy(r=>r.title.Length>=10?r.title.Substring(0,10):"日期未知")){
+                    var group=parent.Nodes.Add(day.Key+"（"+day.Count()+" 份）");
+                    foreach(var row in day)group.Nodes.Add(row.title).Tag=row.path;
+                }
+            }
+            if(tree.Nodes.Count==0)tree.Nodes.Add("暂无历史报告");
+            else{tree.Nodes[0].Expand();if(tree.Nodes[0].Nodes.Count>0)tree.Nodes[0].Nodes[0].Expand();}
+            Action open=()=>{var node=tree.SelectedNode;if(node!=null && node.Tag is string)ReadReport((string)node.Tag,false);};
+            tree.NodeMouseDoubleClick+=(o,e)=>{tree.SelectedNode=e.Node;open();};
+            tree.KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Enter){open();e.Handled=true;}};
+            window.Controls.Add(tree);window.ShowDialog(this);
+        }
+    }
     readonly Button latestIncident=new Button();
     string latestIncidentPath;
     readonly Label emptySensors=new Label();
@@ -89,7 +109,9 @@ internal sealed partial class Dashboard {
         var strip=Grid(3);strip.CellBorderStyle=TableLayoutPanelCellBorderStyle.Single;strip.BackColor=Color.FromArgb(217,226,217);
         foreach(int percent in new[]{36,36,28})strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,percent));
         Metric(strip,0,"CPU 温度",cpuValue);Metric(strip,1,"GPU 温度",gpuValue);Metric(strip,2,"采样指标",countValue);body.Controls.Add(strip,0,3);
-        var historyTitle=Heading("近期异常",12,charcoal);historyTitle.Margin=new Padding(0,14,0,6);body.Controls.Add(historyTitle,0,4);
+        var historyTitle=Heading("近期异常",12,charcoal);historyTitle.Margin=new Padding(0,14,0,6);var historyBar=Grid(2);historyBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));historyBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var archive=new Button{Text="按日期查看历史"};StyleButton(archive,false);archive.Click+=(o,e)=>ShowArchive();
+        historyBar.Controls.Add(historyTitle,0,0);historyBar.Controls.Add(archive,1,0);body.Controls.Add(historyBar,0,4);
         var history=new Panel{BackColor=Color.White,Dock=DockStyle.Fill,Padding=new Padding(10)};
         recentList.Columns.Add("时间",155);recentList.Columns.Add("事件",420);recentList.ForeColor=charcoal;
         recentList.SizeChanged+=(o,e)=>recentList.Columns[1].Width=Math.Max(140,recentList.ClientSize.Width-178);

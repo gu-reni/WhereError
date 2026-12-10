@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,6 +10,36 @@ internal sealed class StutterReports {
     string path,session,header;
     DateTime started,lastFrame,lastNetwork;
     long seenFrame;
+    sealed class GameReport { internal string head,session; internal DateTime at; }
+    readonly Dictionary<string,GameReport> pending=new Dictionary<string,GameReport>();
+    const string Detail="最近一次现场";
+    internal const string Span="帧异常区间　";
+    internal const string Clock="yyyy-MM-dd HH:mm:ss.fff";
+    static string Local(long ticks){return new DateTime(ticks,DateTimeKind.Utc).ToLocalTime().ToString(Clock,System.Globalization.CultureInfo.InvariantCulture);}
+    void RecordGame(TrafficWindow t,string network,string extra){
+        DateTime at=new DateTime(t.frameUtc,DateTimeKind.Utc);
+        string folder=Directory.CreateDirectory(Path.Combine(root,"reports",Folder)).FullName;
+        string file=Path.Combine(folder,RunReports.FileStamp(new DateTime(t.frameProcessStart,DateTimeKind.Utc))+"_游戏会话_"+t.framePid+"_"+t.frameProcessStart+"_自动卡顿线索.txt");
+        if(ReportFiles.Deleted(root,file))return;
+        var ledger=new StringBuilder();
+        if(File.Exists(file)){
+            using(var input=new StreamReader(file)){
+                input.ReadLine(); string line;
+                while((line=input.ReadLine())!=null && line!=Detail)if(line.StartsWith("卡顿记录　"))ledger.AppendLine(line);
+            }
+        }
+        string interval=Local(t.frameUtc)+" 至 "+Local(t.frameEndUtc);
+        if(ledger.ToString().Contains("卡顿记录　"+interval+"　"))return;
+        string ms=((t.frameEndUtc-t.frameUtc)/10000.0).ToString("0.###",System.Globalization.CultureInfo.InvariantCulture);
+        string first=t.frameEvidence.Split('\r','\n')[0];
+        string sessionDir=Path.Combine(root,"sessions",Recorder.BootKey(Recorder.Boot()));
+        string head="WhereError · 游戏会话　最近卡顿 "+Local(t.frameUtc)+"　"+first.Split(new[]{"（PID "},StringSplitOptions.None)[0]+"\r\n"+ledger+
+            "卡顿记录　"+interval+"　"+ms+" ms　"+first+"\r\n"+Detail+"\r\n应用帧提交波动　"+t.frameEvidence+
+            "\r\n"+Span+interval+"\r\n最长帧间隔 "+ms+" ms\r\n"+extra+
+            "\r\n帧探测为间歇采样，次数仅代表观测到异常的窗口数。加载或暂停也可能使帧提交中断。\r\n前两分钟\r\n"+MarkWindow(at.AddMinutes(-2),at,sessionDir,network);
+        pending[file]=new GameReport{head=head,at=at,session=sessionDir};
+        ReportFiles.Publish(root,file,head+"\r\n等待后续两分钟采样。");
+    }
     internal StutterReports(string root){this.root=root;}
     internal static bool NetworkSpike(NetRound[] rounds){
         if(rounds.Length<6)return false;
@@ -22,6 +52,12 @@ internal sealed class StutterReports {
     }
     internal void Observe(DateTime now,NetRound[] rounds,TrafficWindow traffic){
         string network=Path.Combine(root,NetworkMonitor.ReportName);
+        foreach(var item in pending.Where(k=>now>=k.Value.at.AddSeconds(140)).ToArray()){
+            var g=item.Value;
+            ReportFiles.Publish(root,item.Key,g.head+"\r\n后两分钟\r\n"+MarkWindow(g.at,g.at.AddMinutes(2),g.session,network));
+            pending.Remove(item.Key);
+        }
+        bool game=false;
         if(path!=null && now>=started.AddSeconds(140)){
             ReportFiles.Publish(root,path,header+"\r\n后两分钟\r\n"+MarkWindow(started,started.AddMinutes(2),session,network));
             path=null;
@@ -29,7 +65,8 @@ internal sealed class StutterReports {
         string evidence=null;DateTime at=now;
         if(traffic!=null && traffic.frameEvidence!=null && traffic.frameUtc>seenFrame && traffic.frameUtc<=now.Ticks && now.Ticks-traffic.frameUtc<TimeSpan.TicksPerMinute){
             seenFrame=traffic.frameUtc;
-            if(now-lastFrame>=TimeSpan.FromMinutes(5)){
+            if(traffic.framePid>0 && traffic.frameProcessStart>0 && traffic.frameEndUtc>traffic.frameUtc)game=true;
+            else if(now-lastFrame>=TimeSpan.FromMinutes(5)){
                 at=new DateTime(traffic.frameUtc,DateTimeKind.Utc);
                 evidence="应用帧提交波动　"+traffic.frameEvidence;
                 lastFrame=now;
@@ -39,9 +76,14 @@ internal sealed class StutterReports {
             var r=rounds.Last();
             evidence=(evidence==null?"":evidence+"\r\n")+RunReports.Stamp(r.at)+"　网络探测波动　两个公网目标连续两轮同时恶化。最近一轮 "+
                 NetworkMonitor.Delay(r.first)+" / "+NetworkMonitor.Delay(r.second)+"，网关 "+NetworkMonitor.Delay(r.gateway)+"。";
+            foreach(var probe in rounds.Skip(rounds.Length-2))evidence+="\r\n异常轮次　网关 "+NetworkMonitor.Delay(probe.gateway)+"，公网 A "+NetworkMonitor.Delay(probe.first)+"，公网 B "+NetworkMonitor.Delay(probe.second);
+            evidence+="\r\n网络异常首轮　"+Local(rounds[rounds.Length-2].at.Ticks);
+            if(evidence.StartsWith(RunReports.Stamp(r.at)))at=rounds[rounds.Length-2].at;
             evidence+="\r\n本次判断　"+ReportBrief.Network(rounds,traffic);
+            evidence+="\r\n"+Coverage(traffic,rounds.Skip(Math.Max(0,rounds.Length-2)).ToArray());
             lastNetwork=now;
         }
+        if(game){RecordGame(traffic,network,evidence??"");return;}
         if(evidence==null)return;
         if(path==null){
             started=at;session=Path.Combine(root,"sessions",Recorder.BootKey(Recorder.Boot()));
@@ -52,6 +94,19 @@ internal sealed class StutterReports {
         }else header+="\r\n"+RunReports.Stamp(at)+"　"+evidence;
         ReportFiles.Publish(root,path,header+"\r\n等待后续两分钟采样。若服务中断，此文件保留已写入的证据。");
     }
+    internal static string Coverage(TrafficWindow t,NetRound[] rounds){
+        const string prefix="进程流量覆盖　";
+        if(t==null || t.top==null)return prefix+"没有进程流量样本，无法判断带宽争用。";
+        if(t.status!=null)return prefix+"采样不完整，无法排除带宽争用。";
+        var matching=rounds.Where(r=>r.at.Ticks>=t.start && r.at.Ticks<=t.end && r.comparable && r.hasRoute).ToArray();
+        if(matching.Length==0)return prefix+"异常探测时刻在进程采样窗口之外，无法判断带宽争用。";
+        foreach(var r in matching){
+            var process=NetworkMonitor.CompetingProcess(t,new[]{r});
+            if(process!=null)return prefix+"异常轮次有同期进程流量。\r\n进程上行 "+Mbps(process.up)+" Mbps，进程下行 "+Mbps(process.down)+" Mbps\r\n网卡上行 "+Mbps(r.up)+" Mbps，网卡下行 "+Mbps(r.down)+" Mbps";
+        }
+        return prefix+"异常轮次有同期样本，已记录的进程未满足带宽争用条件。";
+    }
+    static string Mbps(double rate){return (rate*8/1000000).ToString("0.###",System.Globalization.CultureInfo.InvariantCulture);}
     internal static string MarkWindow(DateTime from,DateTime to,string session,string networkPath){
         var samples=new List<Sample>();
         if(Directory.Exists(session))foreach(var path in Directory.GetFiles(session,"*.log").OrderByDescending(p=>p)){

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Text.RegularExpressions;
 
@@ -60,6 +60,7 @@ internal static class ReportBrief {
         var conclusions=new System.Collections.Generic.List<string>();
         var evidence=new System.Collections.Generic.List<string>();
         foreach(var line in lines){
+            if(line.StartsWith("进程流量覆盖　"))evidence.Insert(0,line);
             if(line.Contains("网络探测波动　两个公网目标"))evidence.Add(line);
             if(line.StartsWith("本次判断　")){
                 string finding=Historical(line.Substring("本次判断　".Length),null);
@@ -70,7 +71,7 @@ internal static class ReportBrief {
                 string detail=line.Substring(start+"应用帧提交波动　".Length);
                 string process=detail.Split(new[]{"（PID "},StringSplitOptions.None)[0];
                 types.Add(Software);
-                conclusions.Add("本机应用出现长帧"+(process==detail?"":"："+process)+"。采样已确认同一交换链反复出现长帧，具体诱因尚未确定。");
+                conclusions.Add("本机应用出现长帧"+(process==detail?"":"："+process)+(detail.Contains("前台画面冻结")?"。前台渲染在连续提交帧后停顿，随后恢复。":"。同一交换链反复出现长帧。")+"具体诱因尚未确定。");
                 evidence.Add(detail);
             }
         }

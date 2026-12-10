@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Security.AccessControl;
@@ -9,8 +9,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("WhereError")]
-[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.5.0.0")]
 
 internal sealed class MonitorService : ServiceBase {
     Thread worker;
@@ -34,7 +34,7 @@ internal static class App {
     internal static readonly int ShowWindowMessage=RegisterWindowMessage("WhereError.ShowDashboard.1");
     internal const string ServiceName="WhereError";
     internal static readonly string InstallDir=Path.GetDirectoryName(Recorder.DefaultRoot);
-    internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-3.11");
+    internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-3.12");
     internal static readonly string Installed=Path.Combine(RuntimeDir,"WhereError.exe");
     internal static bool HasSensors(){
         using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors"))return k!=null && File.Exists(Path.Combine(RuntimeDir,"setup-complete"));
@@ -133,9 +133,9 @@ internal static class App {
         }
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         bool first;
-        using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v3.11",out first)){
+        using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v3.12",out first)){
             if(!first){if(!trayOnly)PostMessage(new IntPtr(0xffff),ShowWindowMessage,IntPtr.Zero,IntPtr.Zero);return 0;}
-            Application.Run(new Dashboard(!trayOnly,trayOnly));
+            using(var focus=new ForegroundTracker())Application.Run(new Dashboard(!trayOnly,trayOnly));
         }
         return 0;
     }
