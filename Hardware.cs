@@ -14,6 +14,22 @@ internal static class Hardware {
     }
     [DllImport("kernel32")] static extern bool GlobalMemoryStatusEx(ref Memory m);
     static long oldIdle,oldTotal;
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessorTimes {public long idle,kernel,user,dpc,interrupt; public uint count,padding;}
+    [DllImport("ntdll")] static extern int NtQuerySystemInformation(int kind,[Out] ProcessorTimes[] data,int size,out int used);
+    static long previousDpc,previousInterrupt,previousTotal;
+    internal static void Interrupts(Dictionary<string,double> values){
+        var times=new ProcessorTimes[Environment.ProcessorCount];
+        int used;
+        if(NtQuerySystemInformation(8,times,48*times.Length,out used)!=0 || used!=times.Length*48)return;
+        long total=times.Sum(v=>v.kernel+v.user),dpc=times.Sum(v=>v.dpc),interrupt=times.Sum(v=>v.interrupt);
+        if(previousTotal>0 && total>previousTotal && dpc>=previousDpc && interrupt>=previousInterrupt){
+            values["CPU DPC %"]=Math.Round(100.0*(dpc-previousDpc)/(total-previousTotal),3);
+            values["CPU ISR %"]=Math.Round(100.0*(interrupt-previousInterrupt)/(total-previousTotal),3);
+        }
+        previousDpc=dpc;previousInterrupt=interrupt;previousTotal=total;
+    }
+    internal static void ResetInterrupts(){previousTotal=0;}
     internal static void Sample(Dictionary<string,double> data) {
         long i,k,u;
         if(GetSystemTimes(out i,out k,out u)) {
@@ -24,6 +40,7 @@ internal static class Hardware {
         Memory m=new Memory(); m.size=(uint)Marshal.SizeOf(m);
         if(GlobalMemoryStatusEx(ref m)){
             data["Memory load %"]=m.load;
+            if(m.page>0)data["Memory commit %"]=Math.Round(100.0*(m.page-m.pageFree)/m.page,1);
             data["Memory available GiB"]=Math.Round(m.free/1073741824.0,2);
             data["Memory used GiB"]=Math.Round((m.total-m.free)/1073741824.0,2);
         }
@@ -65,6 +82,7 @@ internal static class Hardware {
     }
     static long lastExtra;
     internal static volatile TrafficWindow LastTraffic;
+    internal static volatile string LastStorage;
     internal static bool Extra(Dictionary<string,double> values,out string status,out long observed){
         status=null;observed=0;
         try{
@@ -73,7 +91,7 @@ internal static class Hardware {
                 status="等待硬件传感器刷新";return false;
             }
             status=sample.sensorStatus;
-            LastTraffic=sample.traffic;
+            LastTraffic=sample.traffic;LastStorage=sample.driveStatus;
             if(sample.utc==lastExtra)return false;
             observed=lastExtra=sample.utc;
             foreach(var p in sample.metrics)values[p.Key]=p.Value;

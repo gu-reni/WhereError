@@ -15,19 +15,30 @@ internal sealed class SensorService : ServiceBase {
     internal const string Channel=@"Global\WhereError.Sensors.v2";
     internal const int Capacity=512*1024;
     readonly ManualResetEvent stop=new ManualResetEvent(false);
-    Thread worker,rates;
+    Thread worker,rates,storage;
+    volatile string driveStatus;
     volatile TrafficWindow lastTraffic;
 
     internal SensorService(){ServiceName=NameOnSystem;AutoLog=false;CanShutdown=true;}
     protected override void OnStart(string[] args){
         stop.Reset();worker=new Thread(Publish){IsBackground=true,Name="Hardware sensors"};worker.Start();
+        storage=new Thread(delegate(){
+            do{
+                try{driveStatus=Health.DriveChecks();}
+                catch(Exception error){Trace.WriteLine(error.Message);}
+            }while(!stop.WaitOne(900000));
+        }){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Storage health"};
+        storage.Start();
         rates=new Thread(MeasureTraffic){IsBackground=true,Name="Network process rates"};rates.Start();
     }
     protected override void OnStop(){stop.Set();if(worker!=null)worker.Join(7000);if(rates!=null)rates.Join(5000);}
     protected override void OnShutdown(){OnStop();}
 
     void MeasureTraffic(){
+        int pause;
         do{
+            bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
+            pause=deep?1000:22000;
             TrafficWindow window;
             try{window=ProcessTraffic.Measure(stop,"WhereError.NetworkRates");}
             catch(Exception e){
@@ -35,8 +46,14 @@ internal sealed class SensorService : ServiceBase {
                 window=new TrafficWindow{start=now,end=now,status="进程流量统计暂不可用。"+e.Message};
             }
             if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window);}catch(Exception e){Trace.WriteLine("帧采样暂不可用。"+e.Message);}
+            if(window.scene!=null){
+                if(window.scene.to==0)window.scene.to=DateTime.UtcNow.Ticks;
+                window.scene.pauseFrom=DateTime.UtcNow.Ticks;
+                window.scene.deep=deep;
+                window.scene.pauseUntil=window.scene.pauseFrom+pause*TimeSpan.TicksPerMillisecond;
+            }
             lastTraffic=window;
-        }while(!stop.WaitOne(22000));
+        }while(!stop.WaitOne(pause));
     }
 
     internal static Computer Open(){
@@ -90,10 +107,13 @@ internal sealed class SensorService : ServiceBase {
                     try{
                         computer=Open();
                         do{
-                            var sample=Capture(computer);sample.traffic=lastTraffic;Write(view,sample);
-                        }while(!stop.WaitOne(5000));
+                            var sample=Capture(computer);sample.traffic=lastTraffic;sample.driveStatus=driveStatus;
+                            if(Tracking.DeepUntil()>DateTime.UtcNow)Hardware.Interrupts(sample.metrics);
+                            else Hardware.ResetInterrupts();
+                            Write(view,sample);
+                        }while(!stop.WaitOne(Tracking.DeepUntil()>DateTime.UtcNow?2000:5000));
                     }catch(Exception e){
-                        Write(view,new Sample{utc=DateTime.UtcNow.Ticks,metrics=new Dictionary<string,double>(),sensorStatus=e.Message,traffic=lastTraffic});
+                        Write(view,new Sample{utc=DateTime.UtcNow.Ticks,metrics=new Dictionary<string,double>(),sensorStatus=e.Message,traffic=lastTraffic,driveStatus=driveStatus});
                         stop.WaitOne(15000);
                     }finally{if(computer!=null)computer.Close();}
                 }

@@ -9,8 +9,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("WhereError")]
-[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.5.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.1.0.0")]
 
 internal sealed class MonitorService : ServiceBase {
     Thread worker;
@@ -34,7 +34,7 @@ internal static class App {
     internal static readonly int ShowWindowMessage=RegisterWindowMessage("WhereError.ShowDashboard.1");
     internal const string ServiceName="WhereError";
     internal static readonly string InstallDir=Path.GetDirectoryName(Recorder.DefaultRoot);
-    internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-3.12");
+    internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-4.1");
     internal static readonly string Installed=Path.Combine(RuntimeDir,"WhereError.exe");
     internal static bool HasSensors(){
         using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors"))return k!=null && File.Exists(Path.Combine(RuntimeDir,"setup-complete"));
@@ -66,6 +66,11 @@ internal static class App {
     static void Configure(string command){
         if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
             throw new UnauthorizedAccessException("配置系统服务需要管理员权限。");
+        if(command=="deep5" || command=="deep15" || command=="deep30" || command=="deep0"){
+            if(!HasSensors())throw new IOException("请先更新记录服务。");
+            RunReports.Write(Tracking.DeepFile,DateTime.UtcNow.AddMinutes(int.Parse(command.Substring(4))).Ticks.ToString());
+            return;
+        }
         if(command=="enable" || command=="disable"){
             Sc("config WhereError start= "+(command=="enable"?"auto":"demand"));TrayStartup(command=="enable");return;
         }
@@ -119,6 +124,10 @@ internal static class App {
     [STAThread] static int Main(string[] args){
         bool trayOnly=args.Length==1 && args[0]=="--tray";
         if(args.Length>0 && !trayOnly){
+            if(args[0]=="clean" && args.Length==3){
+                try{ReportFiles.Clean(Recorder.DefaultRoot,int.Parse(args[1]),args[2]);return 0;}catch(Exception){return 1;}
+            }
+            if(args[0]=="dump-read" && args.Length==2)return DumpReader.Output(args[1]);
             if(args[0]=="delete-report" && args.Length==2){
                 try{ReportFiles.Delete(Recorder.DefaultRoot,args[1]);return 0;}
                 catch(Exception e){MessageBox.Show(e.Message,"WhereError",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
@@ -133,7 +142,7 @@ internal static class App {
         }
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         bool first;
-        using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v3.12",out first)){
+        using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v4.1",out first)){
             if(!first){if(!trayOnly)PostMessage(new IntPtr(0xffff),ShowWindowMessage,IntPtr.Zero,IntPtr.Zero);return 0;}
             using(var focus=new ForegroundTracker())Application.Run(new Dashboard(!trayOnly,trayOnly));
         }

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics.Eventing.Reader;
 using System.Globalization;
@@ -10,6 +10,8 @@ using System.Text.RegularExpressions;
 
 // The recorder lock gives one worker ownership of the current report.
 internal sealed class RunReports {
+    internal const string Divider="\r\n—— 早前记录 ——\r\n";
+    internal static string[] Sections(string text){return text.Split(new[]{Divider},StringSplitOptions.RemoveEmptyEntries);}
     internal const string CurrentName="当前运行报告.txt";
     internal const string AppFolder="软件故障";
     internal const string Checkpoint="运行报告.cache";
@@ -60,10 +62,18 @@ internal sealed class RunReports {
             }
         }
         if(Directory.Exists(apps))foreach(string path in Directory.GetFiles(apps,"*.txt")){
-            string summary=ReportFiles.Summary(path);
-            if(summary!=null)entries[Path.GetFileName(path)]=summary;
+            Restore(path);
         }
         Render(DateTime.UtcNow,"正在核对本次启动的 Windows 应用程序日志。");
+    }
+    void Restore(string path){
+        try{
+            foreach(string item in Sections(Read(path))){
+                string line=item.Split('\n')[0].TrimEnd();
+                var marker=Regex.Match(item,@"(?m)^事件索引　(.+?)\r?$");
+                entries[marker.Success?marker.Groups[1].Value:Path.GetFileName(path)]=line;
+            }
+        }catch(FileNotFoundException){}
     }
     internal void Start(){
         Initialize();
@@ -113,11 +123,14 @@ internal sealed class RunReports {
         string kind=hang?"软件无响应":"软件崩溃";
         string file=FileStamp(f.time)+"_"+kind+"_"+safe+"_事件"+f.record+".txt";
         if(entries.ContainsKey(file))return;
-        string path=Path.Combine(apps,file);
+        string legacy=Path.Combine(apps,file);
+        string bucket=FileStamp(f.time).Substring(0,10)+"_00-00-00_"+kind+"_"+safe+"_当日汇总.txt";
+        string path=ReportFiles.NextBucket(root,Path.Combine(apps,bucket));
         Directory.CreateDirectory(apps);
         string module=Field(f,"ModuleName","3"),code=Field(f,"ExceptionCode","6");
         string summary=Stamp(f.time)+"  "+kind+"  "+name+(hang?"": "  "+code+"  "+module);
-        if(ReportFiles.Deleted(root,path)){entries[file]=summary;return;}
+        if(ReportFiles.Deleted(root,legacy) || ReportFiles.Deleted(root,path)){entries[file]=summary;return;}
+        if(File.Exists(legacy)){entries[file]=summary;return;}
         var b=new StringBuilder().AppendLine(summary).AppendLine().AppendLine("Windows 应用程序日志  "+f.provider+" / "+f.id+" / 记录号 "+f.record);
         if(hang)b.AppendLine("应用停止响应。该事件本身不能确认进程发生异常崩溃。");
         else{
@@ -156,7 +169,11 @@ internal sealed class RunReports {
         b.AppendLine(sample==null?"此前 30 秒内没有可用采样。":Describe(sample));
         if(sample!=null && sample.metrics.Any(p=>p.Key.EndsWith("thermal limit") && p.Value==1))b.AppendLine("该样本中 GPU 热限制标志有效。");
         b.AppendLine("相邻的系统事件和采样反映同一时间段的状态，不能单凭时间接近确定软件故障原因。");
-        ReportFiles.Publish(root,path,b.ToString());entries[file]=summary;
+        b.AppendLine("事件索引　"+file);
+        string previous=File.Exists(path)?Read(path):"";
+        var items=Sections(previous).Where(item=>!item.Contains("事件索引　"+file)).Concat(new[]{b.ToString()});
+        ReportFiles.Publish(root,path,string.Join(Divider,items.OrderByDescending(item=>item,StringComparer.Ordinal)));
+        entries[file]=summary;
     }
     Sample Before(DateTime time){
         var live=Interlocked.CompareExchange(ref latest,null,null);
@@ -198,7 +215,7 @@ internal sealed class RunReports {
         var reports=new RunReports(root,prior);
         if(!Directory.Exists(reports.session))return;
         if(Directory.Exists(reports.apps))
-            foreach(string path in Directory.GetFiles(reports.apps,"*.txt"))reports.entries[Path.GetFileName(path)]="";
+            foreach(string path in Directory.GetFiles(reports.apps,"*.txt"))reports.Restore(path);
         foreach(var f in Analysis.Events(prior,boot.AddTicks(-1),ApplicationFilter,int.MaxValue,"Application"))reports.Add(f);
     }
 }

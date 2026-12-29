@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -6,6 +6,8 @@ internal static class MetricGuide {
     internal static string Explain(string key){
         string[] fields=key.Split(new[]{" | "},StringSplitOptions.None);
         string k=fields[fields.Length-1].ToLowerInvariant();
+        if(k=="memory commit %")return "系统已经承诺分配的内存与提交上限的比例。物理内存和分页文件共同影响这一上限，接近上限时应用申请内存可能失败。";
+        if(k=="cpu dpc %" || k=="cpu isr %")return "反映采样期间处理器用于驱动延迟过程调用或硬件中断的时间比例。可与卡顿时段对照，单次延迟和具体驱动还需专门追踪。";
         if(k.Contains("resolution"))return "表示传感器能分辨的最小变化。例如测温分辨率为 1 °C 时，连续样本可能显示相同温度，即使实际温度在小幅变化。";
         if(k.Contains("threshold") || k.Contains("critical temperature") || k.Contains("warning temperature") || k.Contains("limit") && k.EndsWith(" temperature"))return "这是设备固件提供的判定阈值。将同一设备、同一单位的实时读数与它对照，可以了解设备在什么条件下会报告警告或启动保护。";
         if(k.Contains("distance") && k.EndsWith(" temperature"))return "表示当前测点距离芯片温度上限还剩多少摄氏度。把余量和同一时刻的频率放在一起看，可以辨认温度逼近上限时是否伴随降频。";

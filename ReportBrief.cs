@@ -84,7 +84,8 @@ internal static class ReportBrief {
         }
         if(conclusions.Count==0)conclusions.Add("原因未定。报告没有保存足以归因的触发证据。");
         category="本次归因　"+(types.Count==0?Unknown:string.Join(" ＋ ",types.Distinct()));
-        return category+"\r\n\r\n"+string.Join("\r\n\r\n",conclusions.Distinct())+
+        var compare=lines.LastOrDefault(l=>l.StartsWith("进程对照　"));
+        return category+"\r\n\r\n"+(compare==null?"":compare+"\r\n\r\n")+string.Join("\r\n\r\n",conclusions.Distinct())+
             (evidence.Count==0?"":"\r\n\r\n现场证据\r\n\r\n"+string.Join("\r\n",evidence.Distinct().Take(3)))+"\r\n\r\n厂商服务端　未验证，本次记录没有游戏服务器端遥测。";
     }
 }

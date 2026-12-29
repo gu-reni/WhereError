@@ -11,7 +11,9 @@ using System.Threading;
 using System.Web.Script.Serialization;
 
 public sealed class Sample {
+    public FrameScene scene {get;set;}
     public TrafficWindow traffic {get;set;}
+    public string driveStatus {get;set;}
     public string sensorStatus {get;set;}
     public long sensorUtc {get;set;}
     public long utc {get;set;}
@@ -49,6 +51,7 @@ internal static class Recorder {
                 Sample s;
                 int wait=clock.IsRunning ? Math.Max(0,3000-(int)Math.Min(3000,clock.ElapsedMilliseconds)) : Timeout.Infinite;
                 if(queue.TryTake(out s,wait)){
+                    if(s.scene!=null)try{Tracking.Record(Directory.GetParent(dir).Parent.FullName,s.scene);}catch(IOException){}catch(UnauthorizedAccessException){}
                     if(file==null || file.Length>=1024*1024){
                         if(file!=null){file.Flush(true);file.Dispose();}
                         string path=Path.Combine(dir,s.utc.ToString("D19")+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+".log");
@@ -87,8 +90,10 @@ internal static class Recorder {
             
             using(var queue=new BlockingCollection<Sample>(32)){
                 var dir=Directory.CreateDirectory(Path.Combine(root,"sessions",BootKey(boot))).FullName;
+                long lastScene=0;
                 var reports=new RunReports(root,boot);reports.Start();
                 Analysis.Schedule(root,boot);
+                new Health(root).Start();
 
                 var writer=new Thread(()=>WriteQueue(dir,queue)){Name="Journal writer"};writer.Start();
                 if(Environment.UserInteractive)Console.CancelKeyPress+=(o,e)=>{e.Cancel=true;Shutdown.Set();};
@@ -100,7 +105,11 @@ internal static class Recorder {
                         bool busy=Hardware.Extra(data,out sensorStatus,out sensorUtc)||data.Any(p=>p.Key.EndsWith("load %") && !p.Key.StartsWith("Memory") && p.Value>=50);
                         if(busy)fastUntil=DateTime.UtcNow.AddSeconds(10);
                         var sample=new Sample{utc=DateTime.UtcNow.Ticks,metrics=data,sensorStatus=sensorStatus,sensorUtc=sensorUtc};
-                        reports.Observe(sample);queue.TryAdd(sample);
+                        var traffic=Hardware.LastTraffic;
+                        if(traffic!=null && traffic.scene!=null && traffic.scene.to>lastScene && traffic.scene.to<=sample.utc){
+                            sample.scene=traffic.scene;
+                        }
+                        reports.Observe(sample);if(queue.TryAdd(sample) && sample.scene!=null)lastScene=sample.scene.to;
                     }while(!Shutdown.WaitOne(DateTime.UtcNow<fastUntil?1000:5000));
                 }finally{Shutdown.Set();queue.CompleteAdding();writer.Join();reports.Join();}
             }

@@ -81,6 +81,9 @@ internal static class SensorLabels {
         }
         switch(key){
             case "CPU load %":return "CPU 总使用率";
+            case "Memory commit %":return "系统内存提交率";
+            case "CPU DPC %":return "延迟过程调用占用";
+            case "CPU ISR %":return "硬件中断占用";
             case "Memory load %":return "内存使用率";
             case "Memory available GiB":return "可用内存";
             case "Memory used GiB":return "已用内存";

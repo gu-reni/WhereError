@@ -65,9 +65,39 @@ internal static class Analysis {
         bool completed=request!=null && ending.Any(e=>e.provider=="EventLog" && e.id==6006 && e.time>=request.time && e.time-request.time<TimeSpan.FromMinutes(15));
         return unclean && !completed;
     }
+    internal const string SceneTitle="重启前现场摘要";
+    internal static string SceneSummary(List<Fact> recovery,List<Sample> samples,DateTime boot){
+        var b=new StringBuilder(SceneTitle).AppendLine();
+        var last=samples.OrderByDescending(s=>s.utc).FirstOrDefault();
+        var app=samples.Select(s=>s.scene).Where(f=>f!=null && f.foregroundAt>0 && !string.IsNullOrEmpty(f.app)).OrderByDescending(f=>f.foregroundAt).FirstOrDefault();
+        b.AppendLine(app==null?"前台应用：没有已确认的记录。":"最后确认的前台应用："+app.app+"（"+Stamp(new DateTime(app.foregroundAt,DateTimeKind.Utc))+"）。");
+        if(last==null)b.AppendLine("上次启动没有可用的硬件采样。");
+        else{
+            var at=new DateTime(last.utc,DateTimeKind.Utc);
+            b.AppendLine("末次系统采样："+Stamp(at)+"。");
+            var warm=samples.Where(s=>s.utc>=last.utc-5*TimeSpan.TicksPerMinute).OrderByDescending(s=>s.utc).ToArray();
+            foreach(bool cpu in new[]{true,false}){
+                var point=warm.FirstOrDefault(s=>Metrics.Temperature(s.metrics,cpu)!="暂无读数");
+                if(point!=null)b.AppendLine((cpu?"CPU":"GPU")+" 最后可用温度："+Metrics.Temperature(point.metrics,cpu)+"（记录于 "+Stamp(new DateTime(point.utc,DateTimeKind.Utc))+"）。");
+            }
+            var end=recovery.Where(e=>e.id==6008 && e.interruption.HasValue && e.interruption>=at && e.interruption<=boot).Select(e=>e.interruption).FirstOrDefault();
+            b.AppendLine(end.HasValue?"距估计中断 "+(end.Value-at).TotalSeconds.ToString("0.###")+" 秒；此后的硬件状态未知。":"中断时间未知，无法计算最后一条记录到中断的间隔。");
+            var frame=warm.Select(s=>s.scene).FirstOrDefault(f=>f!=null);
+            if(frame!=null && end.HasValue && end.Value.Ticks>=frame.pauseFrom && frame.pauseFrom>0 && end.Value.Ticks<frame.pauseUntil)b.AppendLine("估计中断时刻落在帧探测计划暂停区间。");
+            if(frame!=null)b.AppendLine("最近帧窗口："+Stamp(new DateTime(frame.from,DateTimeKind.Utc))+" 至 "+Stamp(new DateTime(frame.to,DateTimeKind.Utc))+"，"+frame.state+"。");
+        }
+        var ids=recovery.Where(e=>e.id==41 || e.id==6008).Select(e=>e.id.ToString()).Distinct().ToArray();
+        if(ids.Length>0)b.AppendLine("Windows 中断事件："+string.Join("、",ids)+"。");
+        var bug=recovery.FirstOrDefault(e=>e.code!=0);
+        if(bug!=null)b.AppendLine("Windows 蓝屏停止码 0x"+bug.code.ToString("X")+"。");
+        if(recovery.Any(e=>e.id==86))b.AppendLine("Windows 记录了临界温度关机事件。");
+        if(bug==null && !recovery.Any(e=>e.id==86))b.AppendLine("Windows 确认异常中断，当前证据无法判定供电、过热或驱动故障。");
+        return b.ToString().TrimEnd();
+    }
     internal static string Report(List<Fact> recovery,List<Fact> history,List<Sample> samples,int damaged,DateTime boot){
         var b=new StringBuilder();
         b.AppendLine("WhereError  ·  异常重启分析").AppendLine("本次启动（本地时间） "+Stamp(boot)).AppendLine();
+        b.AppendLine(SceneSummary(recovery,samples,boot)).AppendLine();
         var bug=recovery.FirstOrDefault(e=>e.code!=0);
         if(bug!=null){
             b.AppendLine("已确认：Windows 报告蓝屏，停止码 0x"+bug.code.ToString("X")+(bug.code==0x116?"（显卡超时恢复失败）。驱动、显卡和其他诱因仍需区分。":"。"));

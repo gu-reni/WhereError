@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
@@ -18,7 +18,7 @@ internal static class IncidentDetails {
         foreach(var sample in samples.Where(s=>s.utc>=start.Ticks && s.utc<=end.Ticks)){
             var values=sample.metrics;
             var row=new StringBuilder("CPU ").Append(Metrics.Temperature(values,true)).Append("　GPU ").Append(Metrics.Temperature(values,false));
-            foreach(var p in values.Where(p=>p.Key=="CPU load %" || p.Key.EndsWith("load %") && p.Key.StartsWith("GPU") ||
+            foreach(var p in values.Where(p=>p.Key=="CPU DPC %" || p.Key=="CPU ISR %" || p.Key=="Memory commit %" || p.Key=="CPU load %" || p.Key.EndsWith("load %") && p.Key.StartsWith("GPU") ||
                 p.Key.EndsWith("thermal limit") || p.Key.EndsWith("power W") ||
                 p.Key.EndsWith("CPU Package Power") || p.Key.EndsWith("GPU Package Power") || p.Key.EndsWith("GPU Core Load")))
                 row.Append("　").Append(SensorLabels.Name(p.Key)).Append(" ").Append(Metrics.Display(p.Key,p.Value));

@@ -30,7 +30,19 @@ internal static class FaultChart {
             points[t]=value;
         }
     }
+    internal static bool Daily(string path){return Path.GetFileName(path).Contains("_当日汇总");}
+    internal static DateTime Occurred(string path){
+        DateTime t;string title=ArchiveCaption(path);
+        if(title.Length>=19 && DateTime.TryParseExact(title.Substring(0,19),Format,Invariant,DateTimeStyles.None,out t))return t;
+        return File.GetLastWriteTime(path);
+    }
     internal static string ArchiveCaption(string path){
+        if(Daily(path)){
+            string summary=ReportFiles.Summary(path)??"";
+            DateTime at;
+            if(ReadTime(summary,"WhereError · 自动卡顿线索　",out at))return at.ToString(Format)+"　网络波动 · 当日汇总";
+            if(ReadTime(summary,"",out at))return at.ToString(Format)+"　"+summary.Substring(19).Trim()+" · 当日汇总";
+        }
         if(Path.GetFileName(path).Contains("_游戏会话_")){
             DateTime t;
             var line=ReportFiles.Summary(path)??"";
@@ -56,8 +68,9 @@ internal static class FaultChart {
                 var summary=ReportFiles.Summary(path)??"";
                 DateTime last;if(ReadTime(summary,"WhereError · 游戏会话　最近卡顿 ",out last))time=last;
             }
+            if(Daily(path))time=Occurred(path);
             if(time<best)continue;
-            string label=name.Contains("_游戏会话_")?time.ToString(Format)+"　游戏会话卡顿":Caption(path);
+            string label=name.Contains("_游戏会话_")?time.ToString(Format)+"　游戏会话卡顿":ArchiveCaption(path);
             if(name.Contains("_整机诊断报告_")){
                 try{
                     using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
@@ -89,7 +102,8 @@ internal static class FaultChart {
         if(!model.machine && file.Length>=19 && DateTime.TryParseExact(file.Substring(0,19),"yyyy-MM-dd_HH-mm-ss",Invariant,DateTimeStyles.None,out stamp))model.marker=stamp;
         model.label=model.machine?"中断时间未知":model.stutter?"卡顿记录时间（旧版估计）":"软件事件";
         foreach(string line in text.Split('\n').Select(s=>s.TrimEnd('\r'))){
-            if(line.StartsWith("—— 上次运行报告快照"))break;
+            if(line.StartsWith("—— 上次运行报告快照") || line.StartsWith("—— 早前记录"))break;
+            if(Daily(path) && !model.stutter && ReadTime(line,"",out stamp) && (line.Contains("  软件崩溃  ") || line.Contains("  软件无响应  ")))model.marker=stamp;
             if(line.StartsWith("近期异常重启对比"))break;
             if(model.machine && ReadTime(line,"最后有效采样 ",out stamp)){model.marker=stamp;model.label="末次采样（中断时刻未知）";}
             if(model.machine && ReadTime(line,"Windows 6008 估计中断于 ",out stamp)){model.marker=stamp;model.label="估计中断";}
@@ -107,6 +121,7 @@ internal static class FaultChart {
             if(!row.Success || !DateTime.TryParseExact(row.Groups[1].Value,new[]{Format,Format+".fff"},Invariant,DateTimeStyles.None,out stamp))continue;
             string body=row.Groups[2].Value;
             if(body.StartsWith("CPU ")){
+                foreach(Match m in Regex.Matches(body,@"(延迟过程调用占用|硬件中断占用|系统内存提交率) ([\d.,]+) %"))model.Add(m.Groups[1].Value+" (%)",stamp,m.Groups[2].Value);
                 foreach(Match m in Temperature.Matches(body))model.Add(m.Groups[1].Value+" 温度 (°C)",stamp,m.Groups[2].Value);
                 foreach(Match m in Power.Matches(body))model.Add(m.Groups[1].Value+" (W)",stamp,m.Groups[2].Value);
             }
@@ -146,6 +161,10 @@ internal static class FaultChart {
         selector.SelectedIndexChanged+=(o,e)=>{chart.key=selector.Text;chart.Invalidate();};
         selector.SelectedIndex=0;
         host.Controls.Add(chart);host.Controls.Add(selector);
+        if(model.stutter && text.Contains("帧采集覆盖")){
+            string[] states={"计划内未采样","采集丢失","已采样，未发现帧异常","有效帧不足或前台未确认","采集失败","无覆盖记录，状态未知","已采样，发现帧异常"};
+            host.Controls.Add(new Label{Dock=DockStyle.Bottom,AutoSize=false,Height=42,Text="帧探测记录："+string.Join(" / ",states.Where(state=>text.Contains("　"+state)))+"。各时段见详细报告。"});
+        }
     }
     internal static double GapLimit(string key){return key.StartsWith("帧")?0.35:key.Contains("延迟")?8:12;}
     internal static IEnumerable<Tuple<double,double>> Gaps(IEnumerable<double> offsets,double from,double to,double limit){

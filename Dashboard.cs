@@ -82,15 +82,16 @@ internal sealed partial class Dashboard : Form {
             currentReport.Enabled=File.Exists(CurrentPath);
             networkReport.Enabled=File.Exists(NetworkPath);
             if(DateTime.UtcNow>=nextCatalog){
+                OverviewHealth();
                 string recentCaption;
                 var paths=ReportFiles.Reports(Recorder.DefaultRoot).OrderByDescending(p=>Path.GetFileName(p),StringComparer.Ordinal).ToArray();
                 latestIncidentPath=FaultChart.Latest(paths,out recentCaption);
-                var recent=paths.OrderByDescending(p=>Path.GetFileName(p).Contains("_游戏会话_")?File.GetLastWriteTime(p).ToString("yyyy-MM-dd_HH-mm-ss"):Path.GetFileName(p),StringComparer.Ordinal).Take(8).ToArray();
-                if(!recentList.Items.Cast<ListViewItem>().Select(i=>i.Tag as string).SequenceEqual(recent)){
+                var recent=paths.OrderByDescending(FaultChart.Occurred).Take(8).ToArray();
+                if(recent.Any(FaultChart.Daily) || !recentList.Items.Cast<ListViewItem>().Select(i=>i.Tag as string).SequenceEqual(recent)){
                     recentList.BeginUpdate();recentList.Items.Clear();
                     foreach(var item in recent){
                         string[] parts=FaultChart.ArchiveCaption(item).Split(new[]{'　'},2);
-                        var row=new ListViewItem(parts[0]){Tag=item};row.SubItems.Add(parts.Length>1?parts[1]:"故障报告");recentList.Items.Add(row);
+                        var row=new ListViewItem(parts[0]){Tag=item,BackColor=recentList.Items.Count%2==0?Color.White:paper};row.SubItems.Add(parts.Length>1?parts[1]:"故障报告");recentList.Items.Add(row);
                     }
                     recentList.EndUpdate();
                 }
@@ -101,8 +102,8 @@ internal sealed partial class Dashboard : Form {
                 string folder=Path.Combine(Recorder.DefaultRoot,"reports");
                 if(category.SelectedIndex==2)folder=Path.Combine(folder,StutterReports.Folder);
                 if(app)folder=Path.Combine(folder,RunReports.AppFolder);
-                reportPaths=Directory.Exists(folder)?Directory.GetFiles(folder,"*.txt",app?SearchOption.AllDirectories:SearchOption.TopDirectoryOnly).OrderByDescending(p=>Path.GetFileName(p)).ToArray():new string[0];
-                string[] names=reportPaths.Select(p=>Path.GetFileName(p).Contains("_游戏会话_")?FaultChart.ArchiveCaption(p):Path.GetFileNameWithoutExtension(p)).ToArray();
+                reportPaths=Directory.Exists(folder)?Directory.GetFiles(folder,"*.txt",app?SearchOption.AllDirectories:SearchOption.TopDirectoryOnly).OrderByDescending(FaultChart.Occurred).ToArray():new string[0];
+                string[] names=reportPaths.Select(FaultChart.ArchiveCaption).ToArray();
                 if(names.Length==0)names=new[]{app?"暂无软件故障报告":category.SelectedIndex==2?"暂无自动检测到的卡顿":"暂无整机异常中断报告"};
                 if(!incidents.Items.Cast<string>().SequenceEqual(names)){
                     string selected=incidents.Text;incidents.Items.Clear();incidents.Items.AddRange(names);
@@ -136,10 +137,12 @@ internal sealed partial class Dashboard : Form {
             }
             foreach(var line in tail.Split('\n').Reverse()){
                 var s=Recorder.Decode(line);if(s==null)continue;
+                if(s.scene!=null && s.scene.to>frameCheckedAt){frameCheckedAt=s.scene.to;lastFrameState=s.scene.state+" · "+RunReports.Stamp(new DateTime(s.scene.to,DateTimeKind.Utc));}
                 if(last==null){last=s;foreach(var p in s.metrics)values[p.Key]=p.Value;}
                 if(last.utc-s.utc>20*TimeSpan.TicksPerSecond)break;
                 if(s.sensorUtc>0 && last.utc-s.sensorUtc<=20*TimeSpan.TicksPerSecond){
                     foreach(var p in s.metrics.Where(p=>p.Key.Contains(" | ")))values[p.Key]=p.Value;
+                    foreach(var p in s.metrics.Where(p=>p.Key=="CPU DPC %" || p.Key=="CPU ISR %"))values[p.Key]=p.Value;
                     hardware=true;break;
                 }
             }
@@ -193,9 +196,15 @@ internal sealed partial class Dashboard : Form {
         try{
             var window=new Form{BackColor=paper,ForeColor=charcoal,Padding=new Padding(16),AutoScaleMode=AutoScaleMode.Dpi,Text=Path.GetFileNameWithoutExtension(path)+" · WhereError",Size=new Size(850,600),StartPosition=FormStartPosition.CenterParent,Icon=Icon};
             var box=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,ForeColor=charcoal,Dock=DockStyle.Fill,Font=Font,Text=RunReports.Read(path)};
+            string[] sectionsDaily=RunReports.Sections(box.Text);
+            ComboBox episodes=null;
+            if(FaultChart.Daily(path) && sectionsDaily.Length>0){
+                episodes=new ComboBox{Dock=DockStyle.Top,DropDownStyle=ComboBoxStyle.DropDownList};
+                box.Text=sectionsDaily[0];
+            }
             Action<string> updateChart=null;
             TabPage graph=null;
-            Label brief=null;
+            TextBox brief=null;
             bool network=path==NetworkPath;
             bool stutter=Path.GetFileName(path).EndsWith("_自动卡顿线索.txt");
             if(live && !network)window.Controls.Add(box);
@@ -205,7 +214,7 @@ internal sealed partial class Dashboard : Form {
                 var original=new TabPage("报告原文");original.Controls.Add(box);
                 if(network || stutter){
                     var intro=new TabPage(stutter?"卡顿诊断":"简单分析"){BackColor=Color.White,Padding=new Padding(22)};
-                    brief=new Label{AutoSize=false,Dock=DockStyle.Fill,ForeColor=charcoal,Font=new Font(Font.FontFamily,12),Text=ReportBrief.Read(box.Text,network)};
+                    brief=new TextBox{ReadOnly=true,Multiline=true,BorderStyle=BorderStyle.None,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,Dock=DockStyle.Fill,ForeColor=charcoal,Font=new Font(Font.FontFamily,12),Text=ReportBrief.Read(box.Text,network)};
                     intro.Controls.Add(brief);tabs.TabPages.Add(intro);original.Text="详细报告";
                 }
                 if(!live && Path.GetFileName(path).Contains("_整机诊断报告_")){
@@ -214,16 +223,40 @@ internal sealed partial class Dashboard : Form {
                         Analysis.CompareReboots(Path.GetDirectoryName(path),path,box.Text);
                     var comparisonPage=new TabPage("重启对比");
                     comparisonPage.Controls.Add(new TextBox{Text=comparison.Trim(),Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,Font=Font});
+                    var scenePage=new TabPage("重启前现场");
+                    int begin=box.Text.IndexOf(Analysis.SceneTitle,StringComparison.Ordinal);
+                    string scene="旧版报告没有记录前台应用。请查看故障曲线和重启对比。";
+                    if(begin>=0)scene=box.Text.Substring(begin).Split(new[]{"\r\n\r\n","\n\n"},2,StringSplitOptions.None)[0];
+                    scenePage.Controls.Add(new TextBox{Text=scene,ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,Font=Font,BackColor=Color.White});
+                    if(begin>=0)tabs.TabPages.Add(scenePage);
                     tabs.TabPages.Add(graph);tabs.TabPages.Add(comparisonPage);
+                    if(begin<0)tabs.TabPages.Add(scenePage);
                 }else if(!live)tabs.TabPages.Add(graph);tabs.TabPages.Add(original);window.Controls.Add(tabs);
                 if(!live){updateChart=content=>FaultChart.Show(graph,path,content);updateChart(box.Text);}
             }
-            if(live || Path.GetDirectoryName(path)==Path.Combine(Recorder.DefaultRoot,"reports",StutterReports.Folder)){
+            if(episodes!=null){
+                episodes.SelectedIndexChanged+=(o,e)=>{
+                    if(episodes.SelectedIndex<0)return;
+                    box.Text=sectionsDaily[episodes.SelectedIndex];
+                    if(brief!=null)brief.Text=ReportBrief.Read(box.Text,false);
+                    updateChart(box.Text);
+                };
+                episodes.Items.AddRange(sectionsDaily.Select(s=>s.Split('\n')[0].Trim()).ToArray());
+                episodes.SelectedIndex=0;window.Controls.Add(episodes);
+            }
+            if(live || episodes!=null || Path.GetDirectoryName(path)==Path.Combine(Recorder.DefaultRoot,"reports",StutterReports.Folder)){
                 DateTime seen=DateTime.MinValue;
                 var timer=new Timer{Interval=4000};
                 timer.Tick+=(o,e)=>{try{
                     var changed=File.GetLastWriteTimeUtc(path);if(changed==seen)return;
                     string content=RunReports.Read(path);
+                    if(episodes!=null && content.Length>0){
+                        string old=episodes.SelectedIndex>0?episodes.Text:null;
+                        sectionsDaily=RunReports.Sections(content);
+                        if(sectionsDaily.Length==0)return;
+                        episodes.Items.Clear();episodes.Items.AddRange(sectionsDaily.Select(s=>s.Split('\n')[0].Trim()).ToArray());
+                        episodes.SelectedIndex=old==null?0:Math.Max(0,episodes.Items.IndexOf(old));seen=changed;return;
+                    }
                     if(box.Text!=content){int pos=box.SelectionStart;box.Text=content;box.SelectionStart=Math.Min(pos,box.TextLength);}
                     if(brief!=null)brief.Text=ReportBrief.Read(content,network);
                     if(updateChart!=null)updateChart(content);
@@ -232,19 +265,19 @@ internal sealed partial class Dashboard : Form {
                 window.FormClosed+=(o,e)=>timer.Dispose();timer.Start();
             }
             var actions=new FlowLayoutPanel{Dock=DockStyle.Bottom,AutoSize=true,WrapContents=true,Padding=new Padding(0,6,0,0)};
-            var copy=new Button{Text="复制完整报告"};
+            var copy=new Button{Text=episodes==null?"复制完整报告":"复制本次记录"};
             StyleButton(copy,true);
             copy.Click+=(sender,evt)=>{
                 try{Clipboard.SetText(box.Text);copy.Text="已复制";}
                 catch(System.Runtime.InteropServices.ExternalException){MessageBox.Show("剪贴板正忙，请再试一次。",Text);}
             };
             actions.Controls.Add(copy);
-            var export=new Button{Text=live?"导出当前快照…":"导出报告…"};StyleButton(export,false);
+            var export=new Button{Text=live?"导出当前快照…":episodes!=null?"导出本次记录…":"导出报告…"};StyleButton(export,false);
             export.Click+=(sender,evt)=>{
                 string contents=box.Text;
                 using(var dialog=new SaveFileDialog{Title="导出报告",Filter="文本报告 (*.txt)|*.txt",DefaultExt="txt",AddExtension=true,
                     OverwritePrompt=true,RestoreDirectory=true,InitialDirectory=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                    FileName=live?RunReports.FileStamp(DateTime.UtcNow)+"_"+Path.GetFileName(path):Path.GetFileName(path)}){
+                    FileName=live?RunReports.FileStamp(DateTime.UtcNow)+"_"+Path.GetFileName(path):episodes!=null?"事件_"+episodes.SelectedIndex+"_"+Path.GetFileName(path):Path.GetFileName(path)}){
                     if(dialog.ShowDialog(window)!=DialogResult.OK)return;
                     try{ReportFiles.Export(Recorder.DefaultRoot,dialog.FileName,contents);export.Text="已导出 · 再次导出…";}
                     catch(IOException e){MessageBox.Show(window,e.Message,"导出失败");}
@@ -258,9 +291,9 @@ internal sealed partial class Dashboard : Form {
                     try{FaultPackage.Preview(window,path,box.Text,(FaultChart.Plot)graph.Tag,graph.Controls.OfType<ComboBox>().Select(c=>c.Text).FirstOrDefault());}
                     catch(Exception ex){MessageBox.Show(window,ex.Message,"故障包生成失败");}
                 };
-                var delete=new Button{Text="删除报告…"};StyleButton(delete,false);delete.ForeColor=Color.DarkRed;
+                var delete=new Button{Text=episodes==null?"删除报告…":"删除当日汇总…"};StyleButton(delete,false);delete.ForeColor=Color.DarkRed;
                 delete.Click+=async (sender,evt)=>{
-                    if(MessageBox.Show(window,"永久删除以下历史报告？\n\n"+Path.GetFileName(path)+"\n\n当前运行时间线和已导出的副本会保留。","删除报告",
+                    if(MessageBox.Show(window,(episodes==null?"永久删除以下历史报告？":"永久删除这份汇总中的全部 "+sectionsDaily.Length+" 条记录？")+"\n\n"+Path.GetFileName(path)+"\n\n当前运行时间线和已导出的副本会保留。","删除报告",
                         MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
                     delete.Enabled=false;
                     try{

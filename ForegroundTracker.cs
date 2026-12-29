@@ -20,7 +20,7 @@ internal sealed class ForegroundTracker : IDisposable {
     NamedPipeServerStream server;
     int pid;
     long since;
-    static string Name(int session){return "WhereError.Foreground.15."+session;}
+    static string Name(int session){return "WhereError.Foreground.16."+session;}
     void Set(IntPtr hwnd){
         int current=0;if(hwnd!=IntPtr.Zero)GetWindowThreadProcessId(hwnd,out current);
         lock(sync){if(pid!=current){since=DateTime.UtcNow.Ticks;pid=current;}}

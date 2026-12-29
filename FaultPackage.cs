@@ -12,7 +12,7 @@ using System.Windows.Forms;
 internal static class FaultPackage {
     const string Summary="诊断报告.txt", Samples="曲线采样.csv", ImageFile="故障曲线.png";
     static readonly Encoding Utf8=new UTF8Encoding(true);
-    static readonly string[] PublicMetrics={"CPU 温度 (°C)","GPU 温度 (°C)","帧提交间隔峰值 (ms)","网关 延迟 (ms)","公网 A 延迟 (ms)","公网 B 延迟 (ms)"};
+    static readonly string[] PublicMetrics={"延迟过程调用占用 (%)","硬件中断占用 (%)","系统内存提交率 (%)","CPU 温度 (°C)","GPU 温度 (°C)","帧提交间隔峰值 (ms)","网关 延迟 (ms)","公网 A 延迟 (ms)","公网 B 延迟 (ms)"};
 
     // Construct the shareable report from numeric samples and known evidence types.
     // Raw event fields, hardware labels and archive names may contain arbitrary user text.
@@ -43,6 +43,13 @@ internal static class FaultPackage {
         const string delay=@"(?:\d+ ms|未应答|不可测)";
         foreach(Match value in Regex.Matches(raw,@"(?m)^异常轮次　网关 "+delay+"，公网 A "+delay+"，公网 B "+delay+@"\r?$"))
             report.AppendLine(value.Value.TrimEnd());
+        foreach(Match m in Regex.Matches(raw,@"(?m)^进程对照　同一游戏进程近期可比窗口：卡顿 (\d+)，平稳 (\d+)。([^\r\n]*)")){
+            report.AppendLine("可比进程窗口：卡顿 "+m.Groups[1].Value+"，平稳 "+m.Groups[2].Value+"。");
+            foreach(Match hit in Regex.Matches(m.Groups[3].Value,@"(磁盘读写|CPU)升高，卡顿 \d+/\d+，平稳 \d+/\d+；平稳中位 "+number+@"(?: MiB/s|%)，卡顿峰值 "+number+@"(?: MiB/s|%)。"))
+                report.AppendLine("匿名进程 "+hit.Value);
+        }
+        foreach(Match gap in Regex.Matches(raw,@"(?m)^距估计中断 ("+number+@") 秒；此后的硬件状态未知。\r?$"))
+            report.AppendLine("末次系统采样距估计中断 "+gap.Groups[1].Value+" 秒。");
         foreach(Match value in Regex.Matches(raw,@"错误计数增加 (\d+)，丢弃计数增加 (\d+)"))
             report.AppendLine("网卡错误增量 "+value.Groups[1].Value+"，丢弃增量 "+value.Groups[2].Value);
         foreach(Match value in Regex.Matches(raw,@"帧提交间隔中位数 ("+number+@") ms，出现 (\d+) 次长帧，最长 ("+number+@") ms。").Cast<Match>().GroupBy(m=>m.Value).Select(g=>g.First()))
@@ -89,14 +96,42 @@ internal static class FaultPackage {
             if(File.Exists(destination))File.Replace(temp,destination,null);else File.Move(temp,destination);
         }finally{File.Delete(temp);}
     }
-    internal static void Preview(Form owner,string path,string raw,FaultChart.Plot plot,string selected){
+    internal static Dictionary<string,byte[]> Import(string source){
+        var files=new Dictionary<string,byte[]>();
+        using(var input=File.OpenRead(source)){
+            if(input.Length>32*1024*1024)throw new InvalidDataException("故障包超过 32 MiB。");
+            using(var zip=new ZipArchive(input,ZipArchiveMode.Read,false,Encoding.UTF8)){
+                if(zip.Entries.Count>3)throw new InvalidDataException("故障包文件数量异常。");
+                foreach(var entry in zip.Entries){
+                    string name=entry.FullName;
+                    if((name!=Summary && name!=Samples && name!=ImageFile) || files.ContainsKey(name) || entry.Length>12*1024*1024)
+                        throw new InvalidDataException("故障包格式或大小不受支持。");
+                    using(var stream=entry.Open())using(var reader=new BinaryReader(stream)){
+                        var bytes=reader.ReadBytes((int)entry.Length);
+                        if(bytes.Length!=entry.Length || stream.ReadByte()!=-1)throw new InvalidDataException("故障包数据不完整。");
+                        if(name==ImageFile){
+                            if(bytes.Length<24 || !bytes.Take(8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}))throw new InvalidDataException("曲线图片格式错误。");
+                            for(int offset=16;offset<=20;offset+=4){
+                                int size=System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(bytes,offset));
+                                if(size<1 || size>4096)throw new InvalidDataException("图片尺寸异常。");
+                            }
+                        }
+                        files.Add(name,bytes);
+                    }
+                }
+            }
+        }
+        if(!files.ContainsKey(Summary) || !files.ContainsKey(Samples))throw new InvalidDataException("缺少诊断报告或采样表。");
+        return files;
+    }
+    internal static void Preview(Form owner,string path,string raw,FaultChart.Plot plot,string selected,Dictionary<string,byte[]> imported=null){
         using(var dialog=new Form{Text="预览故障包",Size=new Size(900,620),StartPosition=FormStartPosition.CenterParent,Font=owner.Font,Icon=owner.Icon,Padding=new Padding(12)}){
             var hide=new CheckBox{Text="隐藏用户名和本机路径（使用诊断摘要）",Checked=true,Dock=DockStyle.Top,AutoSize=true};
             var tabs=new TabControl{Dock=DockStyle.Fill};
             var save=new Button{Text="保存 ZIP…",AutoSize=true,Dock=DockStyle.Bottom};
             Dictionary<string,byte[]> files=null;
             Action refresh=()=>{
-                files=Build(path,raw,plot,selected,hide.Checked);
+                files=imported??Build(path,raw,plot,selected,hide.Checked);
                 while(tabs.TabPages.Count>0)tabs.TabPages[0].Dispose();
                 foreach(string name in new[]{Summary,ImageFile,Samples}.Where(files.ContainsKey)){
                     var page=new TabPage(name);tabs.TabPages.Add(page);
@@ -119,6 +154,7 @@ internal static class FaultPackage {
                 }
             };
             dialog.Controls.Add(tabs);dialog.Controls.Add(hide);dialog.Controls.Add(save);
+            if(imported!=null){dialog.Text="查看故障包 · 只读";hide.Visible=false;save.Visible=false;}
             refresh();dialog.ShowDialog(owner);
         }
     }
