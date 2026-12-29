@@ -8,10 +8,9 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed partial class Dashboard {
-    readonly Label healthSummary=new Label{AutoSize=true,ForeColor=muted,Margin=new Padding(0,4,0,8)};
-    static readonly Color accent=Color.FromArgb(0,110,105);
+    static readonly Color accent=UiTheme.LightMode.AccentTeal;
     static Button Command(string label,Action run,bool primary=false){
-        var button=new Button{Text=label};
+        var button=new FlatActionButton{Text=label};
         StyleButton(button,primary);
         button.Click+=(o,e)=>{try{run();}catch(Exception ex){MessageBox.Show(button.FindForm(),ex.Message,"操作未完成");}};
         return button;
@@ -33,8 +32,12 @@ internal sealed partial class Dashboard {
     }
     static TabPage ToolPage(TabControl tabs,string title,Control content,Control toolbar){
         var page=new TabPage(title){Padding=new Padding(16),BackColor=paper};
-        var panel=new Panel{Padding=new Padding(16),BackColor=Color.White,Dock=DockStyle.Fill};
-        panel.Controls.Add(content);page.Controls.Add(panel);page.Controls.Add(toolbar);tabs.TabPages.Add(page);return page;
+        if(content is Sheet)page.Controls.Add(content);
+        else{
+            var panel=new RoundedPanel{Padding=new Padding(16),BackColor=Color.White,Dock=DockStyle.Fill};
+            panel.Controls.Add(content);page.Controls.Add(panel);
+        }
+        page.Controls.Add(toolbar);tabs.TabPages.Add(page);return page;
     }
     static async void Compute(TextBox output,Func<string> read){
         if(output.Tag!=null)return;
@@ -72,22 +75,36 @@ internal sealed partial class Dashboard {
     long frameCheckedAt;
     void OverviewHealth(){
         string[] issues=CheckHealth().Split('\n').Where(s=>s.StartsWith("关注　") || s.StartsWith("异常　")).ToArray();
-        healthSummary.ForeColor=issues.Length>0?Color.FromArgb(156,68,24):muted;
-        string line=issues.Length>0?issues.Length+" 项需关注　"+issues[0].Substring(3).Trim():"健康检查　"+(File.Exists(Path.Combine(Recorder.DefaultRoot,Health.FileName))?"查看最近检查与数据覆盖":"等待首批检查结果");
-        healthSummary.Text=line.Length>60?line.Substring(0,60)+"…":line;
+        SetAttention(issues.Length);
+        if(issues.Length==0){
+            bool cached=File.Exists(Path.Combine(Recorder.DefaultRoot,Health.FileName));
+            healthSummary.Set("健康检查",cached?"查看最近检查与数据覆盖":"等待首批检查结果");
+            return;
+        }
+        var parts=issues[0].Substring(3).Trim().Split('　');
+        string title=parts.Length>=3?parts[1]:parts[0];
+        string note=parts.Length>=3?parts[0].Split('，')[0]+"  "+parts[2]:"查看检查结果与采集状态";
+        healthSummary.Set(issues.Length+" 项需关注 · "+title,note);
     }
+    readonly TabControl tabs=new TabControl{Dock=DockStyle.Fill,Padding=new Point(12,7)};
+    Action refreshHealth;
     void OpenTools(int index){
-        var existing=OwnedForms.FirstOrDefault(w=>w.Name=="tools");
-        if(existing!=null){existing.Controls.OfType<TabControl>().Single().SelectedIndex=index;existing.Activate();return;}
-        var window=new Form{Name="tools",Text="诊断中心 · WhereError",Size=new Size(960,680),MinimumSize=new Size(700,490),StartPosition=FormStartPosition.CenterParent,
-            BackColor=paper,Font=Font,Icon=Icon,Padding=new Padding(18)};
-        var tabs=new TabControl{Dock=DockStyle.Fill,Padding=new Point(14,8)};
-        window.Controls.Add(tabs);
-        var health=OutputBox();var bar=Toolbar();
-        Action reload=()=>{UpdateView();health.Text=CheckHealth();health.Select(0,0);};
-        bar.Controls.Add(Command("刷新状态",reload,true));
-        bar.Controls.Add(Command("查看传感器",()=>{window.Close();switchPage(true);}));
-        bar.Controls.Add(Command("打开故障包…",()=>ImportPackage(window)));
+        if(tabs.Visible && tabs.SelectedIndex!=index){tabs.SelectedIndex=index;return;}
+        tabs.SelectedIndex=index;
+        Navigate(index==4?4:1);
+    }
+    void BuildTools(){
+        var window=this;
+        var bar=Toolbar();
+        var health=new HealthSheet(Command("打开故障包…",()=>ImportPackage(window)),Command("重新检查",()=>refreshHealth(),true));
+        Action reload=()=>{nextCatalog=DateTime.MinValue;UpdateView();health.ShowData(CheckHealth());};
+        refreshHealth=reload;
+        bar.Controls.Add(Command("查看传感器",()=>switchPage(true)));
+        bar.Controls.Add(Command("全部检查结果",()=>{
+            using(var form=new Form{Width=820,Height=620,Font=Font,Text="检查明细",StartPosition=FormStartPosition.CenterParent}){
+                var details=OutputBox();details.Text=CheckHealth();details.Select(0,0);form.Controls.Add(details);form.ShowDialog(this);
+            }
+        }));
         ToolPage(tabs,"健康检查",health,bar);
 
         var results=OutputBox();var query=Toolbar();var time=ClockPicker();
@@ -131,16 +148,19 @@ internal sealed partial class Dashboard {
             var end=Tracking.DeepUntil();
             deepStatus.Text=!running?"记录未运行":end==DateTime.MinValue?"日常记录":"深度诊断至 "+end.ToLocalTime().ToString("HH:mm:ss");
         };
-        countdown.Tick+=(o,e)=>countdownTick();window.FormClosed+=(o,e)=>countdown.Dispose();
+        countdown.Tick+=(o,e)=>countdownTick();tabs.Disposed+=(o,e)=>countdown.Dispose();
         var profile=BuildProfiles(tabs);
         Action selected=()=>{
-            countdown.Enabled=tabs.SelectedTab==deepPage;
+            countdown.Enabled=tabs.Visible && tabs.SelectedTab==deepPage;
             if(countdown.Enabled)countdownTick();
             if(tabs.SelectedTab==changePage && timeline.TextLength==0)history();
             if(tabs.SelectedTab==profile && profile.Tag!=null){var load=(Action)profile.Tag;profile.Tag=null;load();}
         };
-        tabs.SelectedIndexChanged+=(o,e)=>selected();tabs.SelectedIndex=index;
-        reload();window.Show(this);selected();
+        tabs.SelectedIndexChanged+=(o,e)=>{
+            selected();
+            if(tabs.Visible){ShowToolHeading();if(tabs.SelectedIndex==0)reload();}
+        };
+        tabs.VisibleChanged+=(o,e)=>selected();
     }
     void ImportPackage(Form owner){
         using(var dialog=new OpenFileDialog{Filter="WhereError 故障包 (*.zip)|*.zip"}){
@@ -149,18 +169,23 @@ internal sealed partial class Dashboard {
         }
     }
     TabPage BuildProfiles(TabControl tabs){
-        var box=OutputBox();var bar=Toolbar();var app=Choice();app.Width=190;
+        var box=new GameSheet();var bar=Toolbar();var app=Choice();app.Width=150;
+        var modeBox=Choice("日常记录","深度诊断");modeBox.Width=94;
+        var pill=new PillLabel{Margin=new Padding(4,8,4,0)};
+        string notice="";
         var when=ClockPicker();var statusBox=Choice("待验证","已解决","暂时改善","仍然存在","暂未复现");
         var rounds=new Tracking.Round[0];
         var notes=new Dictionary<string,string>();
         string file=Path.Combine(Tracking.Folder,"repairs.tsv");
+        statusBox.Width=106;when.Width=196;
         Action show=()=>{
-            var items=rounds.Where(r=>r.name==app.Text).OrderByDescending(r=>r.at).ToArray();
-            if(items.Length==0){box.Text="尚无可比的前台 DXGI 应用记录。更新服务并运行游戏后再查看。";return;}
-            box.Text=app.Text+"　"+Tracking.Stats(items)+"\r\n\r\n以 "+when.Value.ToString("yyyy-MM-dd HH:mm")+" 为修复分界\r\n"+
-                Tracking.Compare(items,when.Value.ToUniversalTime())+"\r\n近期会话（按进程启动区分）\r\n"+
-                string.Join("\r\n",items.GroupBy(r=>r.session).Take(30).Select(g=>RunReports.Stamp(g.Last().at)+"　"+Tracking.Stats(g)));
+            var items=rounds.Where(r=>r.name==app.Text && r.deep==(modeBox.SelectedIndex==1)).OrderByDescending(r=>r.at).ToArray();
+            pill.Text=statusBox.Text;pill.Fill=Theme.AccentTealSoft;pill.ForeColor=Theme.AccentTeal;
+            box.Set(items,when.Value.ToUniversalTime(),app.Items.Count==0?"尚无可比的前台 DXGI 应用记录。":notice);
+            notice="";
         };
+        statusBox.SelectedIndexChanged+=(o,e)=>show();
+        modeBox.SelectedIndexChanged+=(o,e)=>show();
         app.SelectedIndexChanged+=(o,e)=>{
             string data;long ticks;
             if(notes.TryGetValue(app.Text,out data) && long.TryParse(data.Split('\t')[0],out ticks) && ticks>when.MinDate.Ticks && ticks<when.MaxDate.Ticks){
@@ -177,16 +202,16 @@ internal sealed partial class Dashboard {
                 rounds=Tracking.Rounds(Recorder.DefaultRoot).ToArray();app.Items.Clear();
                 app.Items.AddRange(rounds.OrderByDescending(r=>r.at).Select(r=>r.name).Distinct().ToArray());
                 if(app.Items.Count>0)app.SelectedIndex=0;else show();
-            }catch(Exception ex){box.Text=ex.Message;}
+            }catch(Exception ex){box.Set(new Tracking.Round[0],DateTime.UtcNow,ex.Message);}
         };
-        bar.Controls.Add(app);bar.Controls.Add(when);bar.Controls.Add(statusBox);
+        bar.Controls.Add(app);bar.Controls.Add(modeBox);bar.Controls.Add(when);bar.Controls.Add(statusBox);
         bar.Controls.Add(Command("保存修复标记",()=>{
             if(app.SelectedIndex<0)return;
             Directory.CreateDirectory(Tracking.Folder);
             notes[app.Text]=when.Value.Ticks+"\t"+statusBox.Text;
             RunReports.Write(file,string.Join("\r\n",notes.Select(p=>p.Key+"\t"+p.Value)));
-            show();box.Text="已保存　"+statusBox.Text+"\r\n\r\n"+box.Text;
-        },true));bar.Controls.Add(Command("刷新",load));
+            notice="已保存 · "+statusBox.Text;show();
+        },true));bar.Controls.Add(pill);bar.Controls.Add(Command("刷新",load));
         var page=ToolPage(tabs,"游戏与修复追踪",box,bar);
         page.Tag=load;return page;
     }

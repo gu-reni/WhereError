@@ -7,50 +7,34 @@ using System.Reflection;
 using System.Windows.Forms;
 
 internal sealed partial class Dashboard {
-    static readonly Color paper=Color.FromArgb(241,245,249);
-    static readonly Color charcoal=Color.FromArgb(22,42,64);
-    static readonly Color muted=Color.FromArgb(72,92,113);
+    static readonly Color paper=UiTheme.LightMode.CanvasBg;
+    static readonly Color charcoal=UiTheme.LightMode.TextPrimary;
+    static readonly Color muted=UiTheme.LightMode.TextMuted;
 
-    readonly Label cpuValue=new Label(),gpuValue=new Label(),countValue=new Label();
-    void ShowArchive(string root=null){
+    Panel BuildArchive(string root=null){
         string dir=root??Recorder.DefaultRoot;
-        using(var window=new Form{Text="历史报告 · WhereError",StartPosition=FormStartPosition.CenterParent,Width=910,Height=610,Font=Font,Padding=new Padding(16),BackColor=paper})
-        using(var tree=new TreeView{Dock=DockStyle.Fill,HideSelection=false,FullRowSelect=true,BorderStyle=BorderStyle.None,ItemHeight=30,ForeColor=charcoal}){
-            var search=new TextBox{Width=200,Margin=new Padding(6,6,12,0),AccessibleName="搜索历史报告"};
-            var groupBy=Choice("按日期","按相似故障");
-            var bar=Toolbar();
-            bar.Controls.Add(groupBy);bar.Controls.Add(Heading("搜索",10,muted));bar.Controls.Add(search);
-            var rows=ReportFiles.Reports(dir).Select(p=>new {path=p,title=FaultChart.ArchiveCaption(p)}).OrderByDescending(r=>r.title,StringComparer.Ordinal).ToArray();
-            Action render=()=>{
-                tree.BeginUpdate();tree.Nodes.Clear();
-                var matched=rows.Where(r=>r.title.IndexOf(search.Text.Trim(),StringComparison.OrdinalIgnoreCase)>=0 && File.Exists(r.path));
-                if(groupBy.SelectedIndex==0){
-                    foreach(var month in matched.GroupBy(r=>r.title.Length>=7?r.title.Substring(0,7):"日期未知")){
-                        var parent=tree.Nodes.Add(month.Key+"（"+month.Count()+" 份）");
-                        foreach(var day in month.GroupBy(r=>r.title.Length>=10?r.title.Substring(0,10):"日期未知")){
-                            var group=parent.Nodes.Add(day.Key+"（"+day.Count()+" 份）");
-                            foreach(var row in day)group.Nodes.Add(row.title).Tag=row.path;
-                        }
-                    }
-                }else{
-                    foreach(var set in matched.GroupBy(r=>r.title.Length>20?r.title.Substring(20).Replace(" · 当日汇总",""):r.title)){
-                        var group=tree.Nodes.Add(set.Key+"（"+set.Count()+" 份）");
-                        foreach(var item in set)group.Nodes.Add(item.title).Tag=item.path;
-                    }
-                }
-                if(tree.Nodes.Count==0)tree.Nodes.Add("没有匹配的历史报告");
-                else if(search.Text.Length>0)tree.ExpandAll();
-                else{tree.Nodes[0].Expand();if(tree.Nodes[0].Nodes.Count>0)tree.Nodes[0].Nodes[0].Expand();}
-                tree.EndUpdate();
-            };
-            search.TextChanged+=(o,e)=>render();groupBy.SelectedIndexChanged+=(o,e)=>render();
-            Action open=()=>{var node=tree.SelectedNode;if(node!=null && node.Tag is string)ReadReport((string)node.Tag,false);};
-            tree.NodeMouseDoubleClick+=(o,e)=>{tree.SelectedNode=e.Node;open();};
-            tree.KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Enter){open();e.Handled=true;}};
-            bar.Controls.Add(Command("打开报告",open,true));
-            if(root==null)bar.Controls.Add(Command("清理旧报告…",()=>{Cleanup(window);render();nextCatalog=DateTime.MinValue;UpdateView();}));
-            window.Controls.Add(tree);window.Controls.Add(bar);render();window.ShowDialog(this);
+        var page=new Panel{Dock=DockStyle.Fill,Padding=new Padding(24,18,24,18)};
+        var search=new TextBox{Dock=DockStyle.Fill,Margin=new Padding(8,4,18,0),AccessibleName="搜索历史报告",Name="archiveSearch"};
+        var groupBy=Choice("按日期","按相似故障");groupBy.Width=120;
+        var bar=Grid(5);bar.Dock=DockStyle.Top;bar.Padding=new Padding(0,4,0,12);
+        for(int i=0;i<5;i++)bar.ColumnStyles.Add(i==2?new ColumnStyle(SizeType.Percent,100):new ColumnStyle(SizeType.AutoSize));
+        bar.Controls.Add(groupBy,0,0);bar.Controls.Add(Heading("搜索",9,muted),1,0);bar.Controls.Add(search,2,0);
+        var list=new ArchiveList(ReportFiles.Reports(dir),"没有匹配的历史报告");
+        Action filter=()=>list.Filter(search.Text,groupBy.SelectedIndex==1);
+        search.TextChanged+=(o,e)=>filter();groupBy.SelectedIndexChanged+=(o,e)=>filter();
+        Action open=()=>{var path=list.SelectedPath;if(path!=null)ReadReport(path,false);};
+        list.MouseDoubleClick+=(o,e)=>{if(list.IndexFromPoint(e.Location)>=0)open();};
+        list.KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Enter){open();e.SuppressKeyPress=true;}};
+        if(root==null){
+            var cleanup=(FlatActionButton)Command("清理旧报告…",()=>{Cleanup(this);nextCatalog=DateTime.MinValue;UpdateView();Navigate(5);});
+            cleanup.Variant=ActionStyle.Danger;bar.Controls.Add(cleanup,3,0);
         }
+        var launch=Command("打开选中报告",open,true);
+        launch.Enabled=list.SelectedPath!=null;list.SelectedIndexChanged+=(o,e)=>launch.Enabled=list.SelectedPath!=null;
+        bar.Controls.Add(launch,4,0);
+        var card=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(6)};
+        card.Controls.Add(list);page.Controls.Add(card);page.Controls.Add(bar);
+        return page;
     }
     void Cleanup(Form owner){
         using(var window=new Form{Text="清理历史报告",Font=Font,Width=780,Height=520,Padding=new Padding(16),StartPosition=FormStartPosition.CenterParent}){
@@ -76,10 +60,13 @@ internal sealed partial class Dashboard {
             window.Controls.Add(list);window.Controls.Add(bar);preview();window.ShowDialog(owner);
         }
     }
-    readonly Button latestIncident=new Button();
+    readonly OverviewBanner healthSummary=new OverviewBanner{Health=true},latestIncident=new OverviewBanner();
+    readonly OverviewMetric cpuCard=new OverviewMetric("CPU 温度",0),gpuCard=new OverviewMetric("GPU 温度",1),countCard=new OverviewMetric("采样指标",2);
+    readonly Label historyCount=new Label{AutoSize=true,Anchor=AnchorStyles.Left,Font=UiTheme.Type(11.5f),ForeColor=muted};
+    readonly Panel recentList=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
+    readonly IncidentButton[] rows=new IncidentButton[8];
     string latestIncidentPath;
     readonly Label emptySensors=new Label();
-    readonly ListView recentList=new ListView{View=View.Details,FullRowSelect=true,MultiSelect=false,HeaderStyle=ColumnHeaderStyle.None,BorderStyle=BorderStyle.None,Dock=DockStyle.Fill};
     readonly Label historyEmpty=new Label{Text="还没有已记录的异常。",TextAlign=ContentAlignment.MiddleCenter,Dock=DockStyle.Fill};
     Action<bool> switchPage;
     Icon trayMark;
@@ -93,129 +80,140 @@ internal sealed partial class Dashboard {
     static void StyleButton(Button button,bool primary){
         button.AutoSize=true;button.AutoSizeMode=AutoSizeMode.GrowAndShrink;button.FlatStyle=FlatStyle.Flat;
         button.Padding=new Padding(10,3,10,3);button.Margin=new Padding(0,0,8,0);
+        var flat=button as FlatActionButton;
+        if(flat!=null){flat.Variant=primary?ActionStyle.Primary:ActionStyle.Secondary;return;}
         button.BackColor=primary?accent:Color.White;button.ForeColor=primary?Color.White:charcoal;
         button.FlatAppearance.BorderColor=primary?accent:Color.FromArgb(202,214,226);
         button.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(0,85,81):Color.FromArgb(225,239,247);
     }
-    static void Metric(TableLayoutPanel strip,int column,string title,Label reading){
-        var stack=Grid(1);stack.Padding=new Padding(16,8,8,9);stack.BackColor=column==2?Color.FromArgb(222,244,239):Color.White;
-        stack.Controls.Add(Heading(title,9,muted),0,0);
-        reading.Text="—";reading.AutoSize=true;reading.Font=new Font("Segoe UI",18,FontStyle.Bold);reading.ForeColor=charcoal;
-        reading.Margin=Padding.Empty;stack.Controls.Add(reading,0,1);strip.Controls.Add(stack,column,0);
+    static TableLayoutPanel EqualCards(params Control[] cards){
+        var grid=Grid(cards.Length*2-1);grid.AutoSize=false;
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        for(int i=0;i<cards.Length;i++){
+            if(i>0)grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,12));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/cards.Length));
+            cards[i].Dock=DockStyle.Fill;cards[i].Margin=Padding.Empty;
+            grid.Controls.Add(cards[i],2*i,0);
+        }
+        return grid;
+    }
+    void BuildOverview(TableLayoutPanel body){
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        foreach(int height in new[]{76,136,48,0,72})
+            body.RowStyles.Add(height==0?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,height));
+        detail.AutoSize=true;detail.Dock=DockStyle.Fill;detail.Margin=new Padding(0,0,0,8);
+        body.Controls.Add(detail,0,0);
+        var alerts=EqualCards(healthSummary,latestIncident);alerts.Margin=new Padding(0,0,0,12);
+        healthSummary.Click+=(o,e)=>OpenTools(0);
+        latestIncident.Enabled=false;
+        latestIncident.Click+=(o,e)=>{if(latestIncidentPath!=null)ReadReport(latestIncidentPath,false);};
+        body.Controls.Add(alerts,0,1);
+        var tips=new ToolTip();
+        body.Disposed+=(o,e)=>tips.Dispose();
+        tips.SetToolTip(cpuCard,"近 5 分钟的采样峰值。90 °C 起提示偏高，仅供参考，实际温限因型号而异。");
+        tips.SetToolTip(gpuCard,"85 °C 起提示偏高，仅供参考。热限制状态来自显卡报告的标志。");
+        tips.SetToolTip(countCard,"柱状图显示近 5 分钟各时段采到的最多指标数。进度条为当前指标数相对峰值的比例。");
+        var cards=EqualCards(cpuCard,gpuCard,countCard);body.Controls.Add(cards,0,2);
+        Action scaleHome=()=>{
+            body.SuspendLayout();
+            int row=1;
+            foreach(int height in new[]{76,136,48,0,72}){
+                if(height!=0)body.RowStyles[row].Height=UiTheme.Px(this,height);
+                row++;
+            }
+            foreach(var grid in new[]{alerts,cards})
+                for(int i=1;i<grid.ColumnCount;i+=2)grid.ColumnStyles[i].Width=UiTheme.Px(this,12);
+            body.ResumeLayout(true);
+        };
+        Load+=(o,e)=>scaleHome();DpiChanged+=(o,e)=>BeginInvoke(scaleHome);
+
+        var bar=Grid(3);bar.AutoSize=false;bar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.Controls.Add(Heading("近期异常",10.5f,charcoal),0,0);
+        historyCount.Margin=new Padding(10,0,0,0);bar.Controls.Add(historyCount,1,0);
+        var archive=new FlatActionButton{Text="查看全部历史  →",Variant=ActionStyle.Ghost,Width=118,Height=32,Anchor=AnchorStyles.Right,Margin=Padding.Empty};
+        archive.Click+=(o,e)=>Navigate(5);bar.Controls.Add(archive,2,0);body.Controls.Add(bar,0,3);
+        var history=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(5),Margin=Padding.Empty};
+        for(int i=rows.Length-1;i>=0;i--){
+            var row=new IncidentButton{Dock=DockStyle.Top,Height=46,Visible=false,TabIndex=i};
+            row.Click+=(o,e)=>{if(row.Path!=null)ReadReport(row.Path,false);};
+            rows[i]=row;recentList.Controls.Add(row);
+        }
+        history.Controls.Add(recentList);history.Controls.Add(historyEmpty);historyEmpty.BringToFront();body.Controls.Add(history,0,4);
+
+        var quick=new RoundedPanel{Dock=DockStyle.Fill,Margin=new Padding(0,12,0,0),Padding=new Padding(14,4,14,4)};
+        var foot=Grid(6);foot.AutoSize=false;foot.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        for(int i=0;i<6;i++)foot.ColumnStyles.Add(i==2?new ColumnStyle(SizeType.Percent,100):new ColumnStyle(SizeType.AutoSize));
+        var label=Heading("本地报告",9.5f,charcoal);label.Margin=new Padding(0,0,10,0);foot.Controls.Add(label,0,0);
+        category.DropDownStyle=ComboBoxStyle.DropDownList;category.Width=108;category.Anchor=AnchorStyles.Left;
+        category.Items.AddRange(new[]{"软件故障","整机异常中断","自动卡顿"});category.SelectedIndex=0;
+        incidents.DropDownStyle=ComboBoxStyle.DropDownList;incidents.Anchor=AnchorStyles.Left|AnchorStyles.Right;
+        incidents.DropDownWidth=480;category.AccessibleName="报告分类";incidents.AccessibleName="本地报告";
+        foot.Controls.Add(category,1,0);foot.Controls.Add(incidents,2,0);
+        report.Text="打开";networkReport.Text="网络诊断";currentReport.Text="当前运行报告";
+        report.Width=58;networkReport.Width=84;currentReport.Width=110;
+        int column=3;
+        foreach(var button in new[]{report,networkReport,currentReport}){
+            button.Height=32;button.Anchor=AnchorStyles.Right;button.Margin=new Padding(8,0,0,0);
+            foot.Controls.Add(button,column++,0);
+        }
+        quick.Controls.Add(foot);body.Controls.Add(quick,0,5);
     }
     void BuildSurface(){
         SuspendLayout();
         Text="WhereError";AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
-        Font=new Font("Microsoft YaHei UI",10);ForeColor=charcoal;BackColor=paper;
-        ClientSize=new Size(948,705);MinimumSize=new Size(770,610);StartPosition=FormStartPosition.CenterScreen;
+        Font=UiTheme.Type(13);ForeColor=charcoal;BackColor=paper;
+        ClientSize=new Size(1120,736);MinimumSize=new Size(960,680);StartPosition=FormStartPosition.CenterScreen;
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("mark.ico")){
             Icon=new Icon(stream,32,32);
         }
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("mark.ico")){
             trayMark=new Icon(stream,SystemInformation.SmallIconSize);
         }
-        var layout=Grid(1);layout.AutoSize=false;layout.RowCount=2;
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        Controls.Add(layout);
-        var header=Grid(3);header.BackColor=charcoal;header.Padding=new Padding(24,15,18,15);
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("mark.ico"))
-        using(var mark=new Icon(stream,128,128)){
-            var logo=new PictureBox{Image=mark.ToBitmap(),SizeMode=PictureBoxSizeMode.Zoom,Size=new Size(32,32),Margin=new Padding(0,0,12,0),Anchor=AnchorStyles.Left};
-            logo.Disposed+=(sender,e)=>logo.Image.Dispose();header.Controls.Add(logo,0,0);
-        }
-        var name=new Label{Text="WhereError",Font=new Font("Segoe UI",16,FontStyle.Bold),AutoSize=true,ForeColor=Color.White,Anchor=AnchorStyles.Left,Margin=Padding.Empty};header.Controls.Add(name,1,0);
-        var nav=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=Padding.Empty};
-        var overview=new Button{Text="运行概览"};var hardware=new Button{Text="传感器"};
-        StyleButton(overview,false);StyleButton(hardware,false);nav.Controls.Add(overview);nav.Controls.Add(hardware);
-        nav.Controls.Add(Command("诊断中心",()=>OpenTools(0),true));
-        foreach(var shortcut in new[]{Command("游戏档案",()=>OpenTools(4)),Command("历史报告",()=>ShowArchive())}){
-            shortcut.BackColor=charcoal;shortcut.ForeColor=Color.White;shortcut.FlatAppearance.MouseOverBackColor=accent;
-            shortcut.FlatAppearance.BorderColor=Color.FromArgb(84,105,129);nav.Controls.Add(shortcut);
-        }
-        header.Controls.Add(nav,2,0);layout.Controls.Add(header,0,0);
-
-        var body=Grid(1);body.AutoSize=false;body.Padding=new Padding(22,14,22,14);layout.Controls.Add(body,0,1);
+        var body=Grid(1);body.AutoSize=false;body.Padding=new Padding(24,18,24,18);
         var sensorsPage=Grid(1);sensorsPage.AutoSize=false;sensorsPage.Padding=body.Padding;
-        var pages=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty};layout.Controls.Remove(body);layout.Controls.Add(pages,0,1);
-        pages.Controls.Add(body);pages.Controls.Add(sensorsPage);
         sensorsPage.RowStyles.Add(new RowStyle(SizeType.AutoSize));sensorsPage.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         sensorsPage.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        switchPage=showSensors=>{
-            sensorsPage.Visible=showSensors;body.Visible=!showSensors;
-            overview.FlatAppearance.MouseOverBackColor=showSensors?accent:Color.White;hardware.FlatAppearance.MouseOverBackColor=showSensors?Color.White:accent;
-            overview.BackColor=showSensors?charcoal:Color.White;overview.ForeColor=showSensors?Color.White:charcoal;
-            hardware.BackColor=showSensors?Color.White:charcoal;hardware.ForeColor=showSensors?charcoal:Color.White;
-        };
-        overview.Click+=(o,e)=>switchPage(false);hardware.Click+=(o,e)=>switchPage(true);switchPage(false);
-        for(int i=0;i<8;i++)body.RowStyles.Add(i==5?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.AutoSize));
-        var stateBar=Grid(2);stateBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));stateBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        status.AutoSize=true;status.Font=new Font(Font.FontFamily,15,FontStyle.Bold);status.Anchor=AnchorStyles.Left;status.Margin=Padding.Empty;
-        stateBar.Controls.Add(status,0,0);
-        var actions=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=Padding.Empty,Anchor=AnchorStyles.Right};
-        StyleButton(action,true);StyleButton(startup,false);startup.Margin=Padding.Empty;
-        actions.Controls.Add(action);actions.Controls.Add(startup);stateBar.Controls.Add(actions,1,0);body.Controls.Add(stateBar,0,0);
-        detail.AutoSize=true;detail.Dock=DockStyle.Fill;detail.ForeColor=muted;detail.Margin=new Padding(0,5,0,13);var summary=Grid(1);summary.Controls.Add(detail,0,0);summary.Controls.Add(healthSummary,0,1);
-        detail.Margin=new Padding(0,5,0,0);body.Controls.Add(summary,0,1);
-        StyleButton(latestIncident,false);latestIncident.Text="最近一次异常　暂无记录";latestIncident.Enabled=false;
-        latestIncident.BackColor=Color.FromArgb(228,238,250);latestIncident.ForeColor=Color.FromArgb(27,67,119);latestIncident.Padding=new Padding(12,7,8,7);
-        latestIncident.Dock=DockStyle.Fill;latestIncident.TextAlign=ContentAlignment.MiddleLeft;latestIncident.Margin=new Padding(0,0,0,10);
-        latestIncident.Click+=(o,e)=>{if(latestIncidentPath!=null)ReadReport(latestIncidentPath,false);};
-        body.Controls.Add(latestIncident,0,2);
-        var strip=Grid(3);strip.CellBorderStyle=TableLayoutPanelCellBorderStyle.Single;strip.BackColor=Color.FromArgb(217,226,217);
-        foreach(int percent in new[]{36,36,28})strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,percent));
-        Metric(strip,0,"CPU 温度",cpuValue);Metric(strip,1,"GPU 温度",gpuValue);Metric(strip,2,"采样指标",countValue);body.Controls.Add(strip,0,3);
-        var historyTitle=Heading("近期异常",12,charcoal);historyTitle.Margin=new Padding(0,14,0,6);var historyBar=Grid(2);historyBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));historyBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var archive=Command("按症状诊断",()=>OpenTools(1));archive.Margin=new Padding(0,10,0,8);
-        historyBar.Controls.Add(historyTitle,0,0);historyBar.Controls.Add(archive,1,0);body.Controls.Add(historyBar,0,4);
-        var rowsHeight=new ImageList{ImageSize=new Size(1,32)};recentList.SmallImageList=rowsHeight;
-        recentList.Disposed+=(o,e)=>rowsHeight.Dispose();
-        var history=new Panel{BackColor=Color.White,Dock=DockStyle.Fill,Padding=new Padding(10)};
-        recentList.Columns.Add("时间",195);recentList.Columns.Add("事件",420);recentList.ForeColor=charcoal;
-        recentList.SizeChanged+=(o,e)=>recentList.Columns[1].Width=Math.Max(140,recentList.ClientSize.Width-218);
-        recentList.ItemActivate+=(o,e)=>{if(recentList.SelectedItems.Count==1)ReadReport((string)recentList.SelectedItems[0].Tag,false);};
-        history.Controls.Add(recentList);history.Controls.Add(historyEmpty);body.Controls.Add(history,0,5);
-        var listHeading=Grid(2);listHeading.Margin=new Padding(0,12,0,4);listHeading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));listHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        listHeading.Controls.Add(Heading("传感器 · 双击查看指标说明",12,charcoal),0,0);
-        sensors.AutoSize=true;sensors.Anchor=AnchorStyles.Right;sensors.ForeColor=muted;listHeading.Controls.Add(sensors,1,0);sensorsPage.Controls.Add(listHeading,0,0);
-        var filters=Grid(4);filters.Margin=new Padding(0,0,0,6);
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));filters.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));filters.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        sensorCategory.Name="sensorCategory";sensorCategory.AccessibleName="硬件分类";sensorCategory.DropDownStyle=ComboBoxStyle.DropDownList;sensorCategory.Width=112;
-        sensorCategory.Items.Add("全部分类");sensorCategory.Items.AddRange(SensorIndex.Categories);sensorCategory.SelectedIndex=0;
-        filters.Controls.Add(sensorCategory,0,0);filters.Controls.Add(Heading("搜索",9,muted),1,0);
-        sensorSearch.Name="sensorSearch";sensorSearch.AccessibleName="搜索指标或设备";sensorSearch.Dock=DockStyle.Fill;filters.Controls.Add(sensorSearch,2,0);
+        BuildShell(body,sensorsPage);
+        BuildOverview(body);
+        var filters=Grid(4);filters.Margin=new Padding(0,0,0,10);
+        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        for(int i=0;i<3;i++)filters.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        sensors.AutoSize=true;sensors.Anchor=AnchorStyles.Left;sensors.ForeColor=muted;filters.Controls.Add(sensors,0,0);
+        filters.Controls.Add(Heading("搜索",9,muted),1,0);
+        sensorSearch.Name="sensorSearch";sensorSearch.AccessibleName="搜索指标或设备";sensorSearch.Width=215;filters.Controls.Add(sensorSearch,2,0);
         matchCount.AutoSize=true;matchCount.Anchor=AnchorStyles.Right;matchCount.ForeColor=muted;matchCount.Text="0 / 0 项";filters.Controls.Add(matchCount,3,0);
-        sensorSearch.TextChanged+=(o,e)=>RenderReadings();sensorCategory.SelectedIndexChanged+=(o,e)=>RenderReadings();
+        sensorSearch.TextChanged+=(o,e)=>RenderReadings();
         sensorSearch.KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Escape){sensorSearch.Clear();e.SuppressKeyPress=true;}};
-        sensorsPage.Controls.Add(filters,0,1);
-        readings.Dock=DockStyle.Fill;readings.Margin=Padding.Empty;readings.BorderStyle=BorderStyle.FixedSingle;readings.BackColor=Color.White;
-        readings.ForeColor=charcoal;readings.HeaderStyle=ColumnHeaderStyle.Nonclickable;
-        readings.Name="sensorReadings";readings.ShowItemToolTips=true;
-        readings.ItemActivate+=(o,e)=>{if(readings.SelectedItems.Count==1){
-            MetricGuide.Show(this,readings.SelectedItems[0].Name);
-        }};
-        readings.Columns.Add("指标 / 设备");readings.Columns.Add("最近读数",125,HorizontalAlignment.Right);
-        readings.SizeChanged+=(o,e)=>{int width=readings.ClientSize.Width-SystemInformation.VerticalScrollBarWidth-4;
-            int valueWidth=Math.Max(80,width/4);readings.Columns[1].Width=valueWidth;readings.Columns[0].Width=Math.Max(100,width-valueWidth);};
-        var sensorPanel=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty};
-        sensorPanel.Controls.Add(readings);emptySensors.Dock=DockStyle.Fill;emptySensors.BackColor=Color.White;emptySensors.ForeColor=muted;
+        sensorsPage.Controls.Add(filters,0,0);
+        var chips=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,Margin=new Padding(0,0,0,10)};
+        foreach(string name in new[]{"全部分类"}.Concat(SensorIndex.Categories)){
+            var chip=new CategoryChip{Text=name,Name="filter"+name,Height=30,Width=Math.Max(53,name.Length*14+22),Selected=name==sensorScope,Margin=new Padding(0,0,6,4)};
+            chip.Click+=(o,e)=>{
+                sensorScope=chip.Text;
+                foreach(CategoryChip btn in chips.Controls){btn.Selected=btn==chip;btn.Invalidate();}
+                RenderReadings();
+            };
+            chips.Controls.Add(chip);
+        }
+        sensorsPage.Controls.Add(chips,0,1);
+        readings.Name="sensorReadings";readings.AccessibleName="传感器读数";
+        Action explain=()=>{var item=readings.SelectedItem as SensorList.Reading;if(item!=null)MetricGuide.Show(this,item.key);};
+        readings.MouseDoubleClick+=(o,e)=>{if(readings.IndexFromPoint(e.Location)>=0)explain();};
+        readings.KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Enter){explain();e.SuppressKeyPress=true;}};
+        var sensorPanel=new RoundedPanel{Dock=DockStyle.Fill,Margin=Padding.Empty,Padding=new Padding(6)};
+        sensorPanel.Controls.Add(readings);emptySensors.Dock=DockStyle.Fill;emptySensors.ForeColor=muted;
         emptySensors.TextAlign=ContentAlignment.MiddleCenter;emptySensors.Visible=false;sensorPanel.Controls.Add(emptySensors);emptySensors.BringToFront();
+        sensorPanel.Controls.Add(new SensorHeader{Dock=DockStyle.Top,Height=34});
         sensorsPage.Controls.Add(sensorPanel,0,2);
-        var reportBar=Grid(4);reportBar.Margin=new Padding(0,10,0,6);reportBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));reportBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));reportBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        reportBar.Controls.Add(Heading("本地报告",12,charcoal),0,0);
-        StyleButton(networkReport,false);networkReport.Text="网络诊断";reportBar.Controls.Add(networkReport,1,0);
-        var markButton=new Button{Text="卡顿记录"};StyleButton(markButton,false);markButton.Click+=(o,e)=>{category.SelectedIndex=2;if(report.Enabled && incidents.SelectedIndex>=0)ReadReport(reportPaths[incidents.SelectedIndex],false); };reportBar.Controls.Add(markButton,3,0);
-        StyleButton(currentReport,false);currentReport.Text="当前运行报告";reportBar.Controls.Add(currentReport,2,0);body.Controls.Add(reportBar,0,6);
-        var foot=Grid(3);foot.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));foot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));foot.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        category.DropDownStyle=ComboBoxStyle.DropDownList;category.Width=104;category.Items.AddRange(new[]{"软件故障","整机异常中断","自动卡顿"});category.SelectedIndex=0;foot.Controls.Add(category,0,0);
-        incidents.DropDownStyle=ComboBoxStyle.DropDownList;incidents.Dock=DockStyle.Top;incidents.Margin=new Padding(0,3,8,0);
-        StyleButton(report,false);report.Text="查看";report.Margin=Padding.Empty;foot.Controls.Add(incidents,1,0);foot.Controls.Add(report,2,0);body.Controls.Add(foot,0,7);
         action.Click+=(o,e)=>Change(!installed || !App.HasSensors()?"install":running?"stop":"start");startup.Click+=(o,e)=>Change(App.Automatic()?"disable":"enable");
         currentReport.Click+=(o,e)=>ReadReport(CurrentPath,true);
         networkReport.Click+=(o,e)=>ReadReport(NetworkPath,true);
         report.Click+=(o,e)=>{if(incidents.SelectedIndex>=0 && incidents.SelectedIndex<reportPaths.Length)ReadReport(reportPaths[incidents.SelectedIndex],false);};
         category.SelectedIndexChanged+=(o,e)=>{nextCatalog=DateTime.MinValue;UpdateView();};
+        ApplyTheme();Navigate(0);
         ResumeLayout(true);
     }
 }

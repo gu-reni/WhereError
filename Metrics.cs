@@ -21,7 +21,7 @@ internal static class Metrics {
         if(value<0 && key.EndsWith("Fullscreen FPS Factor",StringComparison.OrdinalIgnoreCase))return "暂无读数";
         return (value.ToString("0.##")+" "+Unit(key)).TrimEnd();
     }
-    internal static string Temperature(IDictionary<string,double> values,bool cpu){
+    internal static double TemperatureValue(IDictionary<string,double> values,bool cpu){
         var matches=values.Where(p=>{
             string k=p.Key.ToLowerInvariant();
             return (k.EndsWith(" temperature")||k.EndsWith("temperature c")) && (k.Contains(cpu?"cpu":"gpu")) && !k.Contains("distance") && !k.Contains("limit");
@@ -31,6 +31,10 @@ internal static class Metrics {
             if(!cpu && (k.Contains("gpu core")||k.EndsWith("temperature c")))return 0;
             return k.Contains("hot spot")||k.Contains("memory")?2:1;
         }).ThenBy(p=>p.Key).ToList();
-        return matches.Count==0?"暂无读数":matches[0].Value.ToString("0.#")+" °C";
+        return matches.Count==0?double.NaN:matches[0].Value;
+    }
+    internal static string Temperature(IDictionary<string,double> values,bool cpu){
+        var value=TemperatureValue(values,cpu);
+        return double.IsNaN(value)?"暂无读数":value.ToString("0.#")+" °C";
     }
 }

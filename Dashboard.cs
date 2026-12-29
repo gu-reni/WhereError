@@ -11,14 +11,14 @@ using System.Windows.Forms;
 
 internal sealed partial class Dashboard : Form {
     readonly Label status=new Label(), detail=new Label(), sensors=new Label();
-    readonly Button action=new Button(), startup=new Button(), report=new Button();
+    readonly FlatActionButton action=new FlatActionButton(), startup=new FlatActionButton(), report=new FlatActionButton();
     readonly ComboBox incidents=new ComboBox();
     readonly ComboBox category=new ComboBox();
-    readonly ComboBox sensorCategory=new ComboBox();
+    string sensorScope="全部分类";
     readonly TextBox sensorSearch=new TextBox();
     readonly Label matchCount=new Label();
     Dictionary<string,double> sensorValues=new Dictionary<string,double>();
-    readonly Button currentReport=new Button(),networkReport=new Button();
+    readonly FlatActionButton currentReport=new FlatActionButton(),networkReport=new FlatActionButton();
     static string NetworkPath{get{return Path.Combine(Recorder.DefaultRoot,NetworkMonitor.ReportName);}}
     static string CurrentPath{get{return Path.Combine(Recorder.DefaultRoot,RunReports.CurrentName);}}
     string[] reportPaths=new string[0];
@@ -26,7 +26,7 @@ internal sealed partial class Dashboard : Form {
     readonly NotifyIcon tray=new NotifyIcon();
     readonly Timer refresh=new Timer();
     bool busy,running,installed,exit;
-    readonly ListView readings=new ListView{View=View.Details,FullRowSelect=true,Width=510,Height=166};
+    readonly SensorList readings=new SensorList();
     string latestFile;
     long latestLength;
     DateTime lastReading;
@@ -35,7 +35,7 @@ internal sealed partial class Dashboard : Form {
         startHidden=trayOnly;
         BuildSurface();
         var menu=new ContextMenuStrip();menu.Items.Add("打开 WhereError",null,(o,e)=>Reveal());
-        menu.Items.Add("查看自动卡顿记录",null,(o,e)=>{Reveal();switchPage(false);category.SelectedIndex=2;});
+        menu.Items.Add("查看自动卡顿记录",null,(o,e)=>{Reveal();Navigate(3);});
         menu.Items.Add("移除后台服务…",null,(o,e)=>{
             if(installed && MessageBox.Show("停止记录并移除开机自启和开始菜单快捷方式？历史数据将保留。","WhereError",MessageBoxButtons.YesNo)==DialogResult.Yes)Change("remove");
         });
@@ -66,15 +66,17 @@ internal sealed partial class Dashboard : Form {
         try{
             installed=App.Exists();running=false;
             if(installed)using(var svc=new ServiceController(App.ServiceName))running=svc.Status==ServiceControllerStatus.Running;
-            action.Text=!installed?"启用后台记录":!App.HasSensors()?"更新 WhereError":running?"暂停记录":"继续记录";
+            bool ready=installed && App.HasSensors();
+            action.Text=!installed?"启用后台记录":!ready?"更新服务":running?"暂停记录":"继续记录";
             action.Enabled=true;startup.Enabled=installed;startup.Text="开机自启 · "+(App.Automatic()?"已开启":"已关闭");
             status.Text=!installed?"尚未启用记录":running?"正在后台记录":"记录已暂停";
-            status.ForeColor=running?Color.FromArgb(25,109,78):charcoal;
+            action.Glyph=running && ready?UiIcon.Pause:UiIcon.Play;
             detail.Text=!installed?"首次启用将安装记录服务和 PawnIO 硬件驱动，需要管理员确认。":running?"关闭窗口后继续采样。异常重启后可在下方查看分析。":"点击继续记录，开始保存新的系统采样。";
-            if(installed && !App.HasSensors())detail.Text="更新桌面程序后可继续使用已有记录和报告。";
+            if(installed && !ready)detail.Text="更新桌面程序后可继续使用已有记录和报告。";
             ReadLatest();
             if(running && lastReading!=default(DateTime) && DateTime.UtcNow-lastReading>TimeSpan.FromSeconds(30))status.Text="服务运行中 · 等待新采样";
-            if(installed && App.HasSensors()){
+            detail.Visible=!installed || !ready;
+            if(installed && ready){
                 bool fresh=running && lastReading>=Recorder.Boot() && DateTime.UtcNow-lastReading<TimeSpan.FromSeconds(30);
                 detail.Text="监控自检　日志"+(fresh?"已写入":running?"等待新样本":"已暂停")+"　CPU 温度"+(fresh && Metrics.Temperature(sensorValues,true)!="暂无读数"?"可用":"未就绪")+
                     "　GPU 温度"+(fresh && Metrics.Temperature(sensorValues,false)!="暂无读数"?"可用":"未就绪")+"　自启"+(App.Automatic()?"已开启":"已关闭");
@@ -87,17 +89,8 @@ internal sealed partial class Dashboard : Form {
                 var paths=ReportFiles.Reports(Recorder.DefaultRoot).OrderByDescending(p=>Path.GetFileName(p),StringComparer.Ordinal).ToArray();
                 latestIncidentPath=FaultChart.Latest(paths,out recentCaption);
                 var recent=paths.OrderByDescending(FaultChart.Occurred).Take(8).ToArray();
-                if(recent.Any(FaultChart.Daily) || !recentList.Items.Cast<ListViewItem>().Select(i=>i.Tag as string).SequenceEqual(recent)){
-                    recentList.BeginUpdate();recentList.Items.Clear();
-                    foreach(var item in recent){
-                        string[] parts=FaultChart.ArchiveCaption(item).Split(new[]{'　'},2);
-                        var row=new ListViewItem(parts[0]){Tag=item,BackColor=recentList.Items.Count%2==0?Color.White:paper};row.SubItems.Add(parts.Length>1?parts[1]:"故障报告");recentList.Items.Add(row);
-                    }
-                    recentList.EndUpdate();
-                }
-                historyEmpty.Visible=recent.Length==0;
-                latestIncident.Enabled=latestIncidentPath!=null;
-                latestIncident.Text=latestIncidentPath==null?"最近一次异常　暂无记录":"最近一次异常　"+recentCaption+"　›";
+                ShowRecent(recent,recentCaption);
+                if(currentPage==3 && refreshDiagnosis!=null)refreshDiagnosis();
                 bool app=category.SelectedIndex==0;
                 string folder=Path.Combine(Recorder.DefaultRoot,"reports");
                 if(category.SelectedIndex==2)folder=Path.Combine(folder,StutterReports.Folder);
@@ -112,20 +105,24 @@ internal sealed partial class Dashboard : Form {
                 report.Enabled=incidents.Enabled=reportPaths.Length>0;nextCatalog=DateTime.UtcNow.AddSeconds(15);
             }
             var error=Path.Combine(Recorder.DefaultRoot,"analysis-error.txt");
-            if(File.Exists(error))detail.Text="系统事件分析遇到问题："+File.ReadAllText(error);
-        }catch(Exception e){detail.Text="读取状态失败："+e.Message;}
+            if(File.Exists(error)){detail.Visible=true;detail.Text="系统事件分析遇到问题："+File.ReadAllText(error);}
+        }catch(Exception e){detail.Visible=true;detail.Text="读取状态失败："+e.Message;}
+        RefreshShell();UpdateOverview();
     }
     void ReadLatest(){
         string sessions=Path.Combine(Recorder.DefaultRoot,"sessions");
         string dir=Directory.Exists(sessions)?Directory.GetDirectories(sessions).OrderByDescending(x=>x).FirstOrDefault():null;
         string path=dir==null?null:Directory.GetFiles(dir,"*.log").OrderByDescending(x=>x).FirstOrDefault();
         if(path==null){
-            sensors.Text="等待第一批采样写入。";
-            if(sensorValues.Count>0){sensorValues.Clear();latestFile=null;RenderReadings();}
+            sensors.Text="等待第一批采样写入。";lastReading=default(DateTime);through=0;trendFile=null;trend.Clear();
+            if(sensorValues.Count>0 || emptySensors.Text==""){sensorValues.Clear();latestFile=null;RenderReadings();}
             return;
         }
         long length=new FileInfo(path).Length;
-        if(latestFile==path && latestLength==length)return;
+        if(latestFile==path && latestLength==length){
+            if(currentPage==2 && readingsFresh!=(running && lastReading>=Recorder.Boot() && DateTime.UtcNow-lastReading<TimeSpan.FromSeconds(30)))RenderReadings();
+            return;
+        }
         Sample last=null;
         var values=new System.Collections.Generic.Dictionary<string,double>();
         bool hardware=false;
@@ -151,15 +148,15 @@ internal sealed partial class Dashboard : Form {
         if(last==null)return;
         latestFile=path;latestLength=length;lastReading=new DateTime(last.utc,DateTimeKind.Utc);
         sensors.Text="最近采样　"+lastReading.ToLocalTime().ToString("MM-dd HH:mm:ss");
-        cpuValue.Text=Metrics.Temperature(values,true);gpuValue.Text=Metrics.Temperature(values,false);countValue.Text=values.Count.ToString();
         if(!string.IsNullOrWhiteSpace(last.sensorStatus))sensors.Text+="\n"+last.sensorStatus;
         SetReadings(values);
     }
     internal void SetReadings(Dictionary<string,double> values){
         sensorValues=values;RenderReadings();
     }
+    bool readingsFresh;
     void RenderReadings(){
-        string scope=sensorCategory.SelectedItem as string;
+        string scope=sensorScope;
         string[] words=sensorSearch.Text.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
         var matches=sensorValues.Keys.Select(k=>new {Key=k,Category=SensorIndex.Category(k),Label=SensorLabels.Name(k)})
             .Where(s=>(scope=="全部分类" || scope==s.Category) && SensorIndex.Matches(s.Category,s.Label,s.Key,words))
@@ -168,33 +165,29 @@ internal sealed partial class Dashboard : Form {
         matchCount.Text=matches.Count==0 && sensorValues.Count>0?(emptyScope?"此分类暂无读数":"没有匹配的指标"):matches.Count+" / "+sensorValues.Count+" 项";
         emptySensors.Text=scope=="主板与散热"?"当前样本没有主板或风扇读数。可读取的项目取决于主板、固件和驱动。":
             scope=="其他"?"当前样本中的指标均已归入具体分类。":"当前样本中没有这一类读数。";
-        emptySensors.Visible=emptyScope && sensorValues.Count>0;
-        // Update values in place when the set of visible sensors is unchanged.
-        if(readings.Items.Cast<ListViewItem>().Select(r=>r.Name).SequenceEqual(matches.Select(s=>s.Key))){
-            foreach(ListViewItem row in readings.Items){
-                string value=Metrics.Display(row.Name,sensorValues[row.Name]);
-                if(row.SubItems[1].Text!=value)row.SubItems[1].Text=value;
-            }
-            return;
-        }
+        if(!emptyScope)emptySensors.Text=sensorValues.Count==0?"等待传感器采样":"没有匹配的指标";
+        emptySensors.Visible=matches.Count==0;
+        bool same=readings.Items.Cast<SensorList.Reading>().Select(r=>r.key).SequenceEqual(matches.Select(s=>s.Key));
+        var selected=readings.SelectedItem as SensorList.Reading;
+        bool fresh=running && lastReading>=Recorder.Boot() && DateTime.UtcNow-lastReading<TimeSpan.FromSeconds(30);
+        readingsFresh=fresh;
         readings.BeginUpdate();
         try{
-            string selected=readings.SelectedItems.Count==0?null:readings.SelectedItems[0].Name;
-            readings.Items.Clear();readings.Groups.Clear();
-            foreach(var section in matches.GroupBy(s=>s.Category)){
-                var group=new ListViewGroup(section.Key+"（"+section.Count()+" 项）");readings.Groups.Add(group);
-                foreach(var s in section){
-                    var row=new ListViewItem(s.Label,group){Name=s.Key,ToolTipText=s.Key};
-                    if((readings.Items.Count&1)==1)row.BackColor=paper;
-                    row.SubItems.Add(Metrics.Display(s.Key,sensorValues[s.Key]));readings.Items.Add(row);
-                    if(s.Key==selected)row.Selected=true;
-                }
+            if(!same)readings.Items.Clear();
+            for(int i=0;i<matches.Count;i++){
+                var s=matches[i];double value=sensorValues[s.Key];
+                var row=same?(SensorList.Reading)readings.Items[i]:new SensorList.Reading{key=s.Key,title=s.Label,category=s.Category};
+                row.value=Metrics.Display(s.Key,value);
+                bool high=((s.Key=="Memory load %" || s.Key=="Memory commit %") && value>=90) ||
+                    (Metrics.Unit(s.Key)=="°C" && (s.Category=="CPU" && value>=90 || s.Category=="显卡" && value>=85));
+                row.state=!fresh?"上次读数":row.value=="暂无读数"?"无读数":s.Key.EndsWith("thermal limit") && value==1?"已触发":high?"偏高":"已采样";
+                if(!same){readings.Items.Add(row);if(selected!=null && row.key==selected.key)readings.SelectedIndex=i;}
             }
         }finally{readings.EndUpdate();}
     }
-    void ReadReport(string path,bool live){
+    void ReadReport(string path,bool live,int episodeIndex=0){
         try{
-            var window=new Form{BackColor=paper,ForeColor=charcoal,Padding=new Padding(16),AutoScaleMode=AutoScaleMode.Dpi,Text=Path.GetFileNameWithoutExtension(path)+" · WhereError",Size=new Size(850,600),StartPosition=FormStartPosition.CenterParent,Icon=Icon};
+            var window=new Form{BackColor=paper,ForeColor=charcoal,Padding=new Padding(16),AutoScaleMode=AutoScaleMode.Dpi,Text=Path.GetFileNameWithoutExtension(path)+" · WhereError",Size=new Size(996,736),MinimumSize=new Size(850,630),AutoScaleDimensions=new SizeF(96,96),Owner=this,StartPosition=FormStartPosition.CenterParent,Icon=Icon};
             var box=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,ForeColor=charcoal,Dock=DockStyle.Fill,Font=Font,Text=RunReports.Read(path)};
             string[] sectionsDaily=RunReports.Sections(box.Text);
             ComboBox episodes=null;
@@ -204,6 +197,7 @@ internal sealed partial class Dashboard : Form {
             }
             Action<string> updateChart=null;
             TabPage graph=null;
+            DiagnosisView diagnosis=null;
             TextBox brief=null;
             bool network=path==NetworkPath;
             bool stutter=Path.GetFileName(path).EndsWith("_自动卡顿线索.txt");
@@ -212,7 +206,11 @@ internal sealed partial class Dashboard : Form {
                 var tabs=new TabControl{Dock=DockStyle.Fill};
                 if(!live)graph=new TabPage("故障曲线");
                 var original=new TabPage("报告原文");original.Controls.Add(box);
-                if(network || stutter){
+                if(stutter){
+                    diagnosis=new DiagnosisView();
+                    var intro=new TabPage("卡顿诊断"){Padding=new Padding(12),BackColor=Theme.CanvasBg};
+                    intro.Controls.Add(diagnosis);tabs.TabPages.Add(intro);original.Text="详细报告";
+                }else if(network){
                     var intro=new TabPage(stutter?"卡顿诊断":"简单分析"){BackColor=Color.White,Padding=new Padding(22)};
                     brief=new TextBox{ReadOnly=true,Multiline=true,BorderStyle=BorderStyle.None,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,Dock=DockStyle.Fill,ForeColor=charcoal,Font=new Font(Font.FontFamily,12),Text=ReportBrief.Read(box.Text,network)};
                     intro.Controls.Add(brief);tabs.TabPages.Add(intro);original.Text="详细报告";
@@ -232,7 +230,15 @@ internal sealed partial class Dashboard : Form {
                     tabs.TabPages.Add(graph);tabs.TabPages.Add(comparisonPage);
                     if(begin<0)tabs.TabPages.Add(scenePage);
                 }else if(!live)tabs.TabPages.Add(graph);tabs.TabPages.Add(original);window.Controls.Add(tabs);
-                if(!live){updateChart=content=>FaultChart.Show(graph,path,content);updateChart(box.Text);}
+                if(!live){
+                    updateChart=content=>{
+                        if(diagnosis!=null)diagnosis.Bind(path,content);
+                        if(diagnosis==null || tabs.SelectedTab==graph)FaultChart.Show(graph,path,content);
+                        else graph.Tag=null;
+                    };
+                    tabs.SelectedIndexChanged+=(o,e)=>{if(tabs.SelectedTab==graph && graph.Tag==null)FaultChart.Show(graph,path,box.Text);};
+                    if(episodes==null)updateChart(box.Text);
+                }
             }
             if(episodes!=null){
                 episodes.SelectedIndexChanged+=(o,e)=>{
@@ -242,10 +248,10 @@ internal sealed partial class Dashboard : Form {
                     updateChart(box.Text);
                 };
                 episodes.Items.AddRange(sectionsDaily.Select(s=>s.Split('\n')[0].Trim()).ToArray());
-                episodes.SelectedIndex=0;window.Controls.Add(episodes);
+                episodes.SelectedIndex=Math.Max(0,Math.Min(episodeIndex,episodes.Items.Count-1));window.Controls.Add(episodes);
             }
             if(live || episodes!=null || Path.GetDirectoryName(path)==Path.Combine(Recorder.DefaultRoot,"reports",StutterReports.Folder)){
-                DateTime seen=DateTime.MinValue;
+                DateTime seen=File.GetLastWriteTimeUtc(path);
                 var timer=new Timer{Interval=4000};
                 timer.Tick+=(o,e)=>{try{
                     var changed=File.GetLastWriteTimeUtc(path);if(changed==seen)return;
@@ -265,14 +271,14 @@ internal sealed partial class Dashboard : Form {
                 window.FormClosed+=(o,e)=>timer.Dispose();timer.Start();
             }
             var actions=new FlowLayoutPanel{Dock=DockStyle.Bottom,AutoSize=true,WrapContents=true,Padding=new Padding(0,6,0,0)};
-            var copy=new Button{Text=episodes==null?"复制完整报告":"复制本次记录"};
+            var copy=new FlatActionButton{Text=episodes==null?"复制完整报告":"复制本次记录"};
             StyleButton(copy,true);
             copy.Click+=(sender,evt)=>{
                 try{Clipboard.SetText(box.Text);copy.Text="已复制";}
                 catch(System.Runtime.InteropServices.ExternalException){MessageBox.Show("剪贴板正忙，请再试一次。",Text);}
             };
             actions.Controls.Add(copy);
-            var export=new Button{Text=live?"导出当前快照…":episodes!=null?"导出本次记录…":"导出报告…"};StyleButton(export,false);
+            var export=new FlatActionButton{Text=live?"导出当前快照…":episodes!=null?"导出本次记录…":"导出报告…"};StyleButton(export,false);
             export.Click+=(sender,evt)=>{
                 string contents=box.Text;
                 using(var dialog=new SaveFileDialog{Title="导出报告",Filter="文本报告 (*.txt)|*.txt",DefaultExt="txt",AddExtension=true,
@@ -286,12 +292,20 @@ internal sealed partial class Dashboard : Form {
             };
             actions.Controls.Add(export);
             if(!live){
-                var pack=new Button{Text="导出故障包…"};StyleButton(pack,true);actions.Controls.Add(pack);
+                var pack=new FlatActionButton{Text="导出故障包…"};StyleButton(pack,true);actions.Controls.Add(pack);
                 pack.Click+=(sender,evt)=>{
-                    try{FaultPackage.Preview(window,path,box.Text,(FaultChart.Plot)graph.Tag,graph.Controls.OfType<ComboBox>().Select(c=>c.Text).FirstOrDefault());}
+                    try{
+                        Control source=diagnosis!=null && !graph.Visible?(Control)diagnosis.Chart:graph;
+                        FaultPackage.Preview(window,path,box.Text,(FaultChart.Plot)source.Tag,source.Controls.OfType<ComboBox>().Select(c=>c.Text).FirstOrDefault());
+                    }
                     catch(Exception ex){MessageBox.Show(window,ex.Message,"故障包生成失败");}
                 };
-                var delete=new Button{Text=episodes==null?"删除报告…":"删除当日汇总…"};StyleButton(delete,false);delete.ForeColor=Color.DarkRed;
+                if(diagnosis!=null){
+                    var pages=window.Controls.OfType<TabControl>().Single();
+                    copy.Visible=pack.Visible=false;
+                    pages.SelectedIndexChanged+=(o,e)=>{copy.Visible=pack.Visible=pages.SelectedIndex!=0;};
+                }
+                var delete=new FlatActionButton{Text=episodes==null?"删除报告…":"删除当日汇总…"};StyleButton(delete,false);delete.Variant=ActionStyle.Danger;
                 delete.Click+=async (sender,evt)=>{
                     if(MessageBox.Show(window,(episodes==null?"永久删除以下历史报告？":"永久删除这份汇总中的全部 "+sectionsDaily.Length+" 条记录？")+"\n\n"+Path.GetFileName(path)+"\n\n当前运行时间线和已导出的副本会保留。","删除报告",
                         MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
@@ -307,7 +321,11 @@ internal sealed partial class Dashboard : Form {
                             }
                         }
                         if(!window.IsDisposed)window.Close();
-                        nextCatalog=DateTime.MinValue;if(!IsDisposed)UpdateView();
+                        nextCatalog=DateTime.MinValue;
+                        if(!IsDisposed){
+                            UpdateView();
+                            if(currentPage==3 || currentPage==5)Navigate(currentPage);
+                        }
                     }catch(Win32Exception e){if(e.NativeErrorCode!=1223)MessageBox.Show(e.Message,"删除失败");}
                     catch(IOException e){MessageBox.Show(e.Message,"删除失败");}
                     catch(UnauthorizedAccessException e){MessageBox.Show(e.Message,"删除失败");}
@@ -316,8 +334,11 @@ internal sealed partial class Dashboard : Form {
                 actions.Controls.Add(delete);
             }
             window.Controls.Add(actions);
-            window.ActiveControl=copy;
+            window.BackColor=Theme.CanvasBg;window.ForeColor=Theme.TextPrimary;
+            box.BackColor=Theme.Surface;box.ForeColor=Theme.TextPrimary;
+            window.ActiveControl=diagnosis==null?copy:export;
             window.Show(this);
+            if(diagnosis!=null)diagnosis.Apply();
             box.Select(0,0);
         }catch(IOException e){MessageBox.Show(e.Message,Text);}
     }

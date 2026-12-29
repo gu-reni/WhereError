@@ -9,8 +9,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("WhereError")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.2.0.0")]
 
 internal sealed class MonitorService : ServiceBase {
     Thread worker;
@@ -36,8 +36,16 @@ internal static class App {
     internal static readonly string InstallDir=Path.GetDirectoryName(Recorder.DefaultRoot);
     internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-4.1");
     internal static readonly string Installed=Path.Combine(RuntimeDir,"WhereError.exe");
+    // v2.1 also used Runtime-4.1. Refresh the installed tray executable on upgrade.
+    const string SetupRevision="3";
+    internal static bool SetupCurrent(string path){
+        try{return File.ReadAllText(path).Trim()==SetupRevision;}
+        catch(IOException){return false;}
+        catch(UnauthorizedAccessException){return false;}
+    }
     internal static bool HasSensors(){
-        using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors"))return k!=null && File.Exists(Path.Combine(RuntimeDir,"setup-complete"));
+        using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\WhereErrorSensors"))
+            return k!=null && SetupCurrent(Path.Combine(RuntimeDir,"setup-complete"));
     }
     static void StopService(string name){
         using(var svc=new ServiceController(name)){
@@ -107,7 +115,7 @@ internal static class App {
         }
         using(var service=new ServiceController(ServiceName)){
             if(command=="start" && service.Status!=ServiceControllerStatus.Running){service.Start();service.WaitForStatus(ServiceControllerStatus.Running,TimeSpan.FromSeconds(20));}
-            if(installing)File.WriteAllText(Path.Combine(RuntimeDir,"setup-complete"),"2");
+            if(installing)File.WriteAllText(Path.Combine(RuntimeDir,"setup-complete"),SetupRevision);
             if(command=="stop" && service.Status!=ServiceControllerStatus.Stopped){service.Stop();service.WaitForStatus(ServiceControllerStatus.Stopped,TimeSpan.FromSeconds(20));}
             if(command=="stop" && HasSensors())StopService(SensorService.NameOnSystem);
             if(command=="remove"){

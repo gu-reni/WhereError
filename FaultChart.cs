@@ -151,19 +151,34 @@ internal static class FaultChart {
         }
         host.Tag=model;
         while(host.Controls.Count>0)host.Controls[0].Dispose();
-        host.Padding=new Padding(12);host.BackColor=Color.White;
+        var theme=UiPaint.Palette(host);host.Padding=new Padding(UiTheme.Px(host,12));host.BackColor=theme.Surface;host.ForeColor=theme.TextPrimary;
         if(model.marker==default(DateTime) || model.series.Count+model.timeouts.Count==0){
             host.Controls.Add(new Label{Text=(model.marker==default(DateTime)?"":model.label+"　"+model.marker.ToString(Format)+"\r\n")+"报告中缺少可绘制的时序采样。可在「报告原文」查看事件证据。",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});return;
         }
         var chart=new Canvas(model){Dock=DockStyle.Fill};
-        var selector=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Top,AccessibleName="曲线指标"};
+        int padding=UiTheme.Px(host,12);
+        var selector=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,FlatStyle=FlatStyle.Flat,AccessibleName="曲线指标",
+            BackColor=theme.SurfaceSub,ForeColor=theme.TextPrimary,DropDownWidth=UiTheme.Px(host,270)};
+        var heading=new Label{Text="故障曲线",Font=UiTheme.Type(14,true),AutoSize=true,ForeColor=theme.TextPrimary};
+        var badge=new PillLabel{Text=model.label+" · "+model.marker.ToString("HH:mm:ss.fff"),Font=UiTheme.Type(11.5f,true),
+            ForeColor=theme.Danger,Fill=theme.DangerBg,BackColor=theme.Surface};
+        Action layout=()=>{
+            int inset=UiTheme.Px(host,12),x=inset+UiTheme.Px(host,80);
+            heading.Location=new Point(inset,inset+UiTheme.Px(host,3));
+            badge.Location=new Point(host.ClientRectangle.Width-inset-badge.Width,inset);
+            selector.Bounds=new Rectangle(x,inset,Math.Max(60,Math.Min(UiTheme.Px(host,240),badge.Left-x-inset)),selector.Height);
+        };
+        EventHandler resize=(o,e)=>layout();
+        host.SizeChanged+=resize;selector.Disposed+=(o,e)=>host.SizeChanged-=resize;
+        host.Padding=new Padding(padding,UiTheme.Px(host,47),padding,padding);
+        host.Controls.Add(heading);host.Controls.Add(badge);
         selector.Items.AddRange(model.series.Keys.Union(model.timeouts.Keys).OrderBy(k=>k.StartsWith("帧")?0:model.stutter && k.StartsWith("公网")?1:k.StartsWith("CPU")?2:3).ToArray());
-        selector.SelectedIndexChanged+=(o,e)=>{chart.key=selector.Text;chart.Invalidate();};
+        selector.SelectedIndexChanged+=(o,e)=>{chart.key=selector.Text;chart.ResetPointer();};
         selector.SelectedIndex=0;
-        host.Controls.Add(chart);host.Controls.Add(selector);
+        host.Controls.Add(chart);host.Controls.Add(selector);layout();
         if(model.stutter && text.Contains("帧采集覆盖")){
             string[] states={"计划内未采样","采集丢失","已采样，未发现帧异常","有效帧不足或前台未确认","采集失败","无覆盖记录，状态未知","已采样，发现帧异常"};
-            host.Controls.Add(new Label{Dock=DockStyle.Bottom,AutoSize=false,Height=42,Text="帧探测记录："+string.Join(" / ",states.Where(state=>text.Contains("　"+state)))+"。各时段见详细报告。"});
+            host.Controls.Add(new Label{Dock=DockStyle.Bottom,AutoSize=false,Height=UiTheme.Px(host,39),Text="帧探测记录："+string.Join(" / ",states.Where(state=>text.Contains("　"+state)))+"。各时段见详细报告。"});
         }
     }
     internal static double GapLimit(string key){return key.StartsWith("帧")?0.35:key.Contains("延迟")?8:12;}
@@ -184,58 +199,117 @@ internal static class FaultChart {
             bitmap.Save(output,System.Drawing.Imaging.ImageFormat.Png);return output.ToArray();
         }
     }
-    sealed class Canvas:Control{
+    internal static double NiceCeiling(double max){
+        double raw=Math.Max(1,max/4),basis=Math.Pow(10,Math.Floor(Math.Log10(raw)));
+        foreach(double factor in new[]{1d,2,2.5,5,10})
+            if(factor*basis>=raw)return 4*Math.Ceiling(factor*basis);
+        return 4*Math.Ceiling(raw);
+    }
+    sealed class Canvas:UiGraphic {
         readonly Plot plot;
         internal string key;
-        internal Canvas(Plot p){plot=p;DoubleBuffered=true;BackColor=Color.White;}
-        protected override void OnPaint(PaintEventArgs e){
-            base.OnPaint(e);
-            if(key==null || Width<250 || Height<120)return;
-            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-            SortedDictionary<DateTime,double> points;if(!plot.series.TryGetValue(key,out points))points=new SortedDictionary<DateTime,double>();
+        Point cursor=new Point(-1,-1);
+        RectangleF area;
+        internal Canvas(Plot p){plot=p;BackColor=UiTheme.LightMode.Surface;}
+        internal void ResetPointer(){cursor=new Point(-1,-1);Invalidate();}
+        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);ResetPointer();}
+        protected override void OnMouseMove(MouseEventArgs e){
+            base.OnMouseMove(e);
+            if(!area.Contains(e.Location)){if(cursor.X>=0)ResetPointer();return;}
+            if(cursor.X!=e.X){cursor=e.Location;Invalidate(Rectangle.Ceiling(RectangleF.Inflate(area,5,5)));}
+        }
+        static void TextAt(Graphics g,string text,Font font,Color ink,float x,float y){
+            using(var brush=new SolidBrush(ink))g.DrawString(text,font,brush,x,y);
+        }
+        protected override void Draw(Graphics g,UiTheme t){
+            g.Clear(t.Surface);
+            if(key==null || Width<Px(245) || Height<Px(110))return;
+            SortedDictionary<DateTime,double> points;
+            if(!plot.series.TryGetValue(key,out points))points=new SortedDictionary<DateTime,double>();
             bool frame=key.StartsWith("帧");
-            double before=frame?5:plot.machine?300:120, after=frame?4:plot.machine?30:120;
-            var visible=points.Where(p=>(p.Key-plot.marker).TotalSeconds>=-before && (p.Key-plot.marker).TotalSeconds<=after).ToArray();
-            float left=52,top=70,w=Width-left-25,h=Height-top-42;
-            if(h<=0)return;
-            double max=visible.Length==0?1:Math.Max(1,Math.Ceiling(visible.Max(p=>p.Value)*1.08));
-            Func<double,float> x=t=>left+(float)((t+before)/(before+after))*w;
-            using(var grid=new Pen(Color.Gainsboro))
-            using(var signal=new Pen(Color.FromArgb(24,112,108),2))
-            using(var marker=new Pen(Color.Firebrick,1.5f)){
-                foreach(var gap in Gaps(visible.Select(p=>(p.Key-plot.marker).TotalSeconds),-before,after,GapLimit(key)))
-                    g.FillRectangle(Brushes.Gainsboro,x(gap.Item1),top,x(gap.Item2)-x(gap.Item1),h);
+            double before=frame?5:plot.machine?300:120,after=frame?4:plot.machine?30:120;
+            var values=points.Where(p=>(p.Key-plot.marker).TotalSeconds>=-before && (p.Key-plot.marker).TotalSeconds<=after).ToArray();
+            double max=NiceCeiling(values.Length==0?1:values.Max(v=>v.Value));
+            var times=values.Select(v=>(v.Key-plot.marker).TotalSeconds).ToArray();
+            var previous=values.LastOrDefault(v=>v.Key<=plot.marker);
+            string unit=key.Contains("(")?key.Split('(').Last().TrimEnd(')'):"";
+            string note=previous.Key==default(DateTime)?"标线前无有效读数":"标线前最近 "+previous.Value.ToString("0.###")+" "+unit+" · 相距 "+(plot.marker-previous.Key).TotalSeconds.ToString("0.###")+" 秒";
+            string legend="灰色为缺测"+(key.Contains("延迟")?"   × 未应答":frame?"   粉色为长帧":"");
+            float left=Px(48),top=Px(34),w=Width-left-Px(30),h=Height-top-Px(30);
+            area=new RectangleF(left,top,w,h);
+            Func<double,float> x=v=>left+(float)((v+before)/(before+after))*w;
+            var positions=values.Select((v,i)=>new PointF(x(times[i]),top+h-(float)(v.Value/max)*h)).ToArray();
+            var ink=key.StartsWith("GPU")?t.AccentBlue:t.AccentTeal;
+            using(var f=UiTheme.Type(11.5f))
+            using(var grid=new Pen(t.Border))
+            using(var signal=new Pen(ink,Px(2)))
+            using(var marker=new Pen(t.Danger,Math.Max(1,Px(2))))
+            using(var shade=new SolidBrush(Color.FromArgb(52,t.TextMuted2)))
+            using(var fill=new LinearGradientBrush(area,Color.FromArgb(61,ink),Color.FromArgb(3,ink),90f)){
+                string caption=FindForm()==null?key+"   "+plot.label+" "+plot.marker.ToString("HH:mm:ss.fff")+"   ":"";
+                TextAt(g,caption+note+"     "+legend,f,t.TextMuted,0,0);
+                foreach(var gap in Gaps(times,-before,after,GapLimit(key)))
+                    g.FillRectangle(shade,x(gap.Item1),top,x(gap.Item2)-x(gap.Item1),h);
                 if(frame && plot.spanEnd>plot.marker){
-                    float spanRight=x(Math.Min(after,(plot.spanEnd-plot.marker).TotalSeconds));
-                    g.FillRectangle(Brushes.MistyRose,x(0),top,spanRight-x(0),h);
+                    using(var b=new SolidBrush(Color.FromArgb(46,t.Danger)))
+                        g.FillRectangle(b,x(0),top,x(Math.Min(after,(plot.spanEnd-plot.marker).TotalSeconds))-x(0),h);
                 }
-                var previous=visible.LastOrDefault(p=>p.Key<=plot.marker);
-                string lastValue=previous.Key==default(DateTime)?"标线前无有效读数":
-                    "标线前最近读数 "+previous.Value.ToString("0.##")+"，距标线 "+(plot.marker-previous.Key).TotalSeconds.ToString("0.###")+" 秒";
-                g.DrawString(key+"　"+lastValue+"　灰：无有效读数　"+(key.Contains("延迟")?"×：探测未应答":frame?"粉：已观测长帧":""),Font,Brushes.DimGray,left,37);
                 for(int i=0;i<=4;i++){
                     float y=top+h*(4-i)/4;g.DrawLine(grid,left,y,left+w,y);
-                    g.DrawString((max*i/4).ToString("0.#"),Font,Brushes.DimGray,0,y-8);
+                    TextAt(g,(max*i/4).ToString("0"),f,t.TextMuted,0,y-f.Height/2);
                 }
                 List<DateTime> misses;
                 if(plot.timeouts.TryGetValue(key,out misses))foreach(var miss in misses){
-                    double offset=(miss-plot.marker).TotalSeconds;if(offset< -before || offset>after)continue;
-                    float px=x(offset);g.DrawLine(Pens.DarkOrange,px-3,top+h-6,px+3,top+h);g.DrawLine(Pens.DarkOrange,px+3,top+h-6,px-3,top+h);
+                    double seconds=(miss-plot.marker).TotalSeconds;
+                    if(seconds>=-before && seconds<=after)TextAt(g,"×",f,t.Warn,x(seconds)-Px(5),top+h-f.Height);
                 }
-                float mid=x(0);marker.DashStyle=DashStyle.Dash;
-                g.DrawLine(marker,mid,top,mid,top+h);
-                g.DrawString(plot.label+"　"+plot.marker.ToString("HH:mm:ss.fff")+(frame && plot.spanEnd>plot.marker?" 至 "+plot.spanEnd.ToString("HH:mm:ss.fff"):""),Font,Brushes.Firebrick,left,10);
-                PointF prior=PointF.Empty;DateTime last=DateTime.MinValue;
-                foreach(var point in visible){
-                    var pos=new PointF(x((point.Key-plot.marker).TotalSeconds),top+h-(float)(point.Value/max)*h);
-                    double gap=(point.Key-last).TotalSeconds;
-                    if(last!=DateTime.MinValue && gap<=GapLimit(key))g.DrawLine(signal,prior,pos);
-                    g.FillEllipse(Brushes.Teal,pos.X-2,pos.Y-2,4,4);prior=pos;last=point.Key;
+                float mid=x(0);float? crossing=null;
+                // Horizontal tangents keep each segment within its actual readings.
+                for(int i=0;i<positions.Length;i++){
+                    var b=positions[i];
+                    if(times[i]==0)crossing=b.Y;
+                    if(i==0 || times[i]-times[i-1]>GapLimit(key)){
+                        using(var dot=new SolidBrush(ink))g.FillEllipse(dot,b.X-Px(2),b.Y-Px(2),Px(4),Px(4));
+                        continue;
+                    }
+                    var a=positions[i-1];float dx=(b.X-a.X)/3;
+                    using(var path=new GraphicsPath()){
+                        path.AddBezier(a.X,a.Y,a.X+dx,a.Y,b.X-dx,b.Y,b.X,b.Y);
+                        g.DrawPath(signal,path);path.AddLine(b.X,top+h,a.X,top+h);path.CloseFigure();g.FillPath(fill,path);
+                    }
+                    if(times[i-1]<0 && times[i]>0){
+                        float q=(float)(-times[i-1]/(times[i]-times[i-1]));
+                        crossing=a.Y+(b.Y-a.Y)*q*q*(3-2*q);
+                    }
                 }
-                g.DrawString("−"+before+" 秒",Font,Brushes.DimGray,left,top+h+8);
-                g.DrawString("0",Font,Brushes.Firebrick,mid-4,top+h+8);
-                string end="+"+after+" 秒";g.DrawString(end,Font,Brushes.DimGray,left+w-g.MeasureString(end,Font).Width,top+h+8);
-                if(visible.Length==0)g.DrawString("此时间范围没有有效样本",Font,Brushes.DimGray,left+12,top+12);
+                marker.DashStyle=DashStyle.Dash;g.DrawLine(marker,mid,top,mid,top+h);
+                if(crossing.HasValue){
+                    marker.DashStyle=DashStyle.Solid;int d=Px(5);
+                    using(var b=new SolidBrush(t.Surface))g.FillEllipse(b,mid-d,crossing.Value-d,2*d,2*d);
+                    g.DrawEllipse(marker,mid-d,crossing.Value-d,2*d,2*d);
+                }
+                TextAt(g,"−"+before+" 秒",f,t.TextMuted,left,top+h+Px(6));
+                TextAt(g,"0",f,t.Danger,mid-Px(4),top+h+Px(6));
+                string end="+"+after+" 秒";TextAt(g,end,f,t.TextMuted,left+w-g.MeasureString(end,f).Width,top+h+Px(6));
+                if(values.Length==0){TextAt(g,"此时间范围没有有效样本",f,t.TextMuted,left+10,top+10);return;}
+                if(!area.Contains(cursor))return;
+                int k=0;
+                for(int i=1;i<positions.Length;i++)if(Math.Abs(positions[i].X-cursor.X)<Math.Abs(positions[k].X-cursor.X))k=i;
+                var point=positions[k];
+                bool gapHover=Math.Abs(cursor.X-point.X)>Math.Max(Px(4),w*GapLimit(key)/(before+after)/2);
+                string tip=gapHover?"此处缺少有效样本":(times[k]==0?"标线时刻":times[k].ToString("+0.###;-0.###;0")+"s")+"   "+values[k].Value.ToString("0.######")+" "+unit;
+                if(gapHover)point=cursor;
+                using(var cross=new Pen(t.TextMuted){DashStyle=DashStyle.Dot}){
+                    g.DrawLine(cross,point.X,top,point.X,top+h);
+                    if(!gapHover){
+                        g.DrawLine(cross,left,point.Y,left+w,point.Y);
+                        using(var dot=new SolidBrush(ink))g.FillEllipse(dot,point.X-Px(4),point.Y-Px(4),Px(8),Px(8));
+                    }
+                }
+                int width=(int)g.MeasureString(tip,f).Width+Px(20);
+                var box=new Rectangle((int)Math.Max(left,Math.Min(left+w-width,point.X+Px(10))),(int)Math.Max(top,point.Y-Px(36)),width,Px(28));
+                UiPaint.Box(g,box,Px(7),t.TextPrimary);
+                UiPaint.Caption(g,tip,f,box,t.Surface);
             }
         }
     }

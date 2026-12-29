@@ -26,7 +26,7 @@ internal static class Replay {
                 using(var file=new FileStream(fixturePath,FileMode.CreateNew,FileAccess.Write))
                     Check(MiniDumpWriteDump(self.Handle,self.Id,file.SafeFileHandle,0,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero),"test process produced a local minidump");
                 string analysis=DumpReader.Analyze(fixturePath);
-                string desktop=Path.GetFullPath("WhereError-v2.1.exe");
+                string desktop=Path.GetFullPath("WhereError.exe");
                 if(File.Exists(desktop)){
                     var childInfo=new ProcessStartInfo(desktop,"dump-read \""+fixturePath+"\""){CreateNoWindow=true,UseShellExecute=false,RedirectStandardOutput=true};
                     using(var child=Process.Start(childInfo)){
@@ -54,7 +54,7 @@ internal static class Replay {
             return;
         }
         if(args.Length==2 && args[0]=="dump-read")Environment.Exit(DumpReader.Output(args[1]));
-        if(args.Length==2 && args[0]=="v21-previews"){
+        if(args.Length==2 && (args[0]=="v22-previews" || args[0]=="v21-previews")){
             Application.EnableVisualStyles();
             var root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WE-preview-"+Guid.NewGuid())).FullName;
             try{
@@ -63,7 +63,7 @@ internal static class Replay {
                 typeof(Tracking).GetField("Folder",flags).SetValue(null,root);
                 if(Recorder.DefaultRoot!=root || Tracking.Folder!=root)throw new InvalidOperationException("演示目录未隔离");
                 using(var page=new Dashboard(false)){
-                    page.ShowInTaskbar=false;page.Show();page.Release21(args[1],root);
+                    page.ShowInTaskbar=false;page.Show();page.Release22(args[1],root);
                 }
             }finally{Directory.Delete(root,true);}
             return;
@@ -379,6 +379,7 @@ internal static class Replay {
             using(var page=new TabPage{Size=new Size(720,420)})
             using(var bitmap=new Bitmap(720,420)){
                 FaultChart.Show(page,examplePath,plotData);page.CreateControl();page.DrawToBitmap(bitmap,new Rectangle(0,0,720,420));
+                Check(FaultChart.NiceCeiling(185)==200 && new double[]{0,1,9,14,880,11111}.All(n=>FaultChart.NiceCeiling(n)>=n && FaultChart.NiceCeiling(n)%4==0),"integer chart ticks cover all values");
                 Check(page.Controls.OfType<ComboBox>().Single().Items.Count==7,"historical report chart renders on demand");
             }
             using(var window=new Dashboard(false)){
@@ -386,21 +387,22 @@ internal static class Replay {
                 window.CheckReportSelection();
                 window.CheckSceneTab(sceneSummary);
                 window.CheckTools();
+                window.CheckOverview();
                 window.SaveDemoPreview(args[0]);
                 if(args.Length>=2)window.SaveCurvePreview(args[1],args.Length==4?args[2]:null,args.Length==4?args[3]:null);
                 Check(window.Controls.Count>0,"desktop first-run render");
-                var scope=(ComboBox)window.Controls.Find("sensorCategory",true).Single();
+                window.OpenSensorTest();
                 var search=(TextBox)window.Controls.Find("sensorSearch",true).Single();
-                var list=(ListView)window.Controls.Find("sensorReadings",true).Single();
+                var list=(SensorList)window.Controls.Find("sensorReadings",true).Single();
                 var example=new Dictionary<string,double>{{"CPU load %",20},{key,10}};
                 window.SetReadings(example);
-                Check(list.Groups.Count==2 && list.Items.Count==2,"all sensors grouped");
-                scope.SelectedItem="显卡";search.Text="解码 radeON";
-                Check(list.Items.Count==1 && list.Items[0].Name==key,"live category and search intersect");
+                Check(list.Items.Cast<SensorList.Reading>().Select(r=>r.category).Distinct().Count()==2 && list.Items.Count==2,"all sensors grouped");
+                ((Button)window.Controls.Find("filter显卡",true).Single()).PerformClick();search.Text="解码 radeON";
+                Check(list.Items.Count==1 && ((SensorList.Reading)list.Items[0]).key==key,"live category and search intersect");
                 example[key]=75;window.SetReadings(example);
-                Check(list.Items.Count==1 && list.Items[0].SubItems[1].Text.Contains("75"),"refresh preserves filter and updates value");
-                scope.SelectedItem="CPU";Check(list.Items.Count==0,"empty filter result");
-                search.Clear();Check(list.Items.Count==1 && list.Items[0].Name=="CPU load %","clearing search keeps chosen category");window.Hide();
+                Check(list.Items.Count==1 && ((SensorList.Reading)list.Items[0]).value.Contains("75"),"refresh preserves filter and updates value");
+                ((Button)window.Controls.Find("filterCPU",true).Single()).PerformClick();Check(list.Items.Count==0,"empty filter result");
+                search.Clear();Check(list.Items.Count==1 && ((SensorList.Reading)list.Items[0]).key=="CPU load %","clearing search keeps chosen category");window.Hide();
             }
         }
     }
@@ -491,7 +493,7 @@ internal sealed partial class Dashboard {
     static extern bool PrintWindow(IntPtr window,IntPtr dc,uint flags);
     static void CaptureRelease(Form view,string path){
         view.Update();
-        using(var image=new Bitmap(view.ClientSize.Width,view.ClientSize.Height)){
+        using(var image=new Bitmap(view.ClientRectangle.Width,view.ClientRectangle.Height)){
             using(var g=Graphics.FromImage(image)){
                 IntPtr dc=g.GetHdc();
                 try{if(!PrintWindow(view.Handle,dc,3))throw new IOException("窗口截图失败");}finally{g.ReleaseHdc(dc);}
@@ -499,9 +501,9 @@ internal sealed partial class Dashboard {
             image.Save(path,System.Drawing.Imaging.ImageFormat.Png);
         }
     }
-    internal void SaveReleasePreviews(string destination){
+    internal void SaveReleasePreviews(string destination,string isolatedRoot=null){
         refresh.Stop();
-        var root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WhereError-preview-"+Guid.NewGuid())).FullName;
+        var root=isolatedRoot??Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WhereError-preview-"+Guid.NewGuid())).FullName;
         try{
             var dir=Directory.CreateDirectory(Path.Combine(root,"reports")).FullName;
             var games=Directory.CreateDirectory(Path.Combine(dir,StutterReports.Folder)).FullName;
@@ -515,10 +517,15 @@ internal sealed partial class Dashboard {
                 var time=i==9?at.AddMilliseconds(850):at.AddMilliseconds(100*i);
                 data.AppendLine(time.ToString(StutterReports.Clock)+"  帧提交间隔峰值 "+(i==9?850:16+Math.Abs(i)%3)+" ms");
             }
-            File.WriteAllText(game,data.ToString());ReadReport(game,false);
+            File.WriteAllText(game,data.ToString());
+            Navigate(3,root);
+            CaptureRelease(this,Path.Combine(destination,"WhereError-diagnosis.png"));
+            mode.PerformClick();Size=MinimumSize;
+            CaptureRelease(this,Path.Combine(destination,"WhereError-diagnosis-dark.png"));
+            mode.PerformClick();ClientSize=new Size(UiTheme.Px(this,1120),UiTheme.Px(this,736));
+            ReadReport(game,false);
             using(var view=OwnedForms.Single()){
                 view.Controls.OfType<TabControl>().Single().SelectedIndex=1;
-                view.Width=1160;
                 CaptureRelease(view,Path.Combine(destination,"WhereError-freeze.png"));
             }
             string machine=null;
@@ -534,25 +541,94 @@ internal sealed partial class Dashboard {
                 view.Width=1160;
                 CaptureRelease(view,Path.Combine(destination,"WhereError-reboot-comparison.png"));
             }
-            BeginInvoke(new Action(()=>{
-                var archive=OwnedForms.Single();
-                try{archive.Controls.OfType<TreeView>().Single().ExpandAll();CaptureRelease(archive,Path.Combine(destination,"WhereError-history.png"));}
-                finally{archive.Close();}
-            }));
-            ShowArchive(root);
+            Navigate(5,isolatedRoot==Recorder.DefaultRoot?null:root);
+            var archive=archivePage.Controls.OfType<RoundedPanel>().Single().Controls.OfType<ArchiveList>().Single();
+            var search=(TextBox)archivePage.Controls.Find("archiveSearch",true).Single();
+            if(!search.Visible || search.Width<100)throw new Exception("archive search clipped");
+            search.Text="ExampleGame";
+            if(archive.SelectedPath!=game)throw new Exception("archive search");
+            search.Clear();archive.Filter("",true);
+            if(archive.SelectedPath==null)throw new Exception("similar incident grouping");
+            archive.Filter("2026",false);
+            var toggle=typeof(ArchiveList).GetMethod("Toggle",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+            int full=archive.Items.Count;
+            toggle.Invoke(archive,new object[]{0});
+            if(archive.Items.Count>=full)throw new Exception("archive collapse");
+            toggle.Invoke(archive,new object[]{0});
+            if(archive.Items.Count!=full)throw new Exception("archive expansion");
+            archive.Filter("2026",false);
+            Console.WriteLine("PASS archive search and similar incident grouping");
+            CaptureRelease(this,Path.Combine(destination,"WhereError-history.png"));
+            Navigate(0);
+        }finally{if(isolatedRoot==null)Directory.Delete(root,true);}
+    }
+    internal void OpenSensorTest(){Navigate(2);}
+    internal void CheckOverview(){
+        var root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WE-overview-"+Guid.NewGuid())).FullName;
+        try{
+            string marker=Path.Combine(root,"setup-complete");
+            if(App.SetupCurrent(marker))throw new Exception("missing installation");
+            File.WriteAllText(marker,"2");
+            if(App.SetupCurrent(marker))throw new Exception("v2.1 upgrade skipped");
+            File.WriteAllText(marker,"3");
+            if(!App.SetupCurrent(marker))throw new Exception("v2.2 reinstall loop");
+            Console.WriteLine("PASS v2.2 installation marker distinguishes v2.1");
+            long end=DateTime.UtcNow.Ticks;
+            var file=Path.Combine(root,"01.log");
+            Func<int,int,string> line=(seconds,temp)=>Recorder.Encode(new Sample{utc=end-seconds*TimeSpan.TicksPerSecond,
+                metrics=new Dictionary<string,double>{{"CPU temperature C",temp}}})+"\n";
+            File.WriteAllText(file,line(301,95)+line(42,67)+line(41,72));
+            var samples=ReadTrend(root,end-TimeSpan.TicksPerMinute*5,end,null,0);
+            long offset=new FileInfo(file).Length;
+            File.AppendAllText(file,line(20,52));
+            File.WriteAllText(Path.Combine(root,"02.log"),line(1,59));
+            var more=ReadTrend(root,end-TimeSpan.TicksPerSecond*41,end,file,offset);
+            samples.AddRange(more);
+            var series=Buckets(samples,end,30,p=>p.Cpu);
+            if(samples.Count!=4 || more.Count!=2 || series[25]!=72 || !double.IsNaN(series[28]) || series[29]!=59 ||
+               !Buckets(samples,end+TimeSpan.TicksPerMinute*5,30,p=>p.Cpu).All(double.IsNaN))
+                throw new Exception("trend window, gap or rotation");
+            if(FrameLabel("采集丢失")!="帧采集丢失" || FrameLabel("有效帧不足或前台未确认")!="有效帧不足")
+                throw new Exception("missing frame data");
+            File.WriteAllText(Path.Combine(root,"report.txt"),"Windows 蓝屏停止码 0x116。");
+            if(Evidence(Path.Combine(root,"report.txt"),"整机中断")!="停止码 0x116")throw new Exception("incident evidence");
+            SetRowCount(5);
+            for(int n=1;n<5;n++)if(rows[n].Top<=rows[n-1].Top)throw new Exception("row order");
+            if(cpuCard.Height<UiTheme.Px(this,130) || latestIncident.Height<UiTheme.Px(this,60))throw new Exception("clipped cards");
+            Console.WriteLine("PASS overview peaks, missing samples, file rotation, frame loss, incident order and cards");
         }finally{Directory.Delete(root,true);}
     }
     internal void CheckTools(){
-        OpenTools(0);
-        using(var tools=OwnedForms.Single()){
-            var tabs=tools.Controls.OfType<TabControl>().Single();
-            if(tabs.TabCount!=5)throw new Exception("missing diagnostics page");
-            foreach(int index in new[]{1,3,4,0}){
-                tabs.SelectedIndex=index;
-                if(tabs.SelectedTab.Controls.Count<2)throw new Exception("empty diagnostics page");
-            }
-            Console.WriteLine("PASS diagnostics navigation, health, deep mode and profiles");
+        foreach(int index in new[]{0,1,3,4,0}){
+            OpenTools(index);
+            if(!tabs.Visible || tabs.TabCount!=5 || tabs.SelectedIndex!=index || tabs.SelectedTab.Controls.Count<2)
+                throw new Exception("missing embedded tool");
         }
+        foreach(int page in new[]{2,3,4,5,1,0}){
+            navigation[page].PerformClick();
+            if(currentPage!=page || !navigation[page].Active || navigation.Count(n=>n.Active)!=1 ||
+                stage.Controls.Cast<Control>().Count(c=>c.Visible)!=1 || OwnedForms.Length!=0)
+                throw new Exception("navigation failed "+page);
+        }
+        var original=Size;
+        Size=MinimumSize;
+        if(Math.Abs(rail.Width-UiTheme.Px(this,204))>2 || Math.Abs(header.Height-UiTheme.Px(this,58))>2 ||
+           stageSub.Right>action.Left || mode.Parent.Top<navigation[5].Bottom ||
+           report.Parent.Bottom>homePage.ClientRectangle.Height || recentList.Height<UiTheme.Px(this,64))
+            throw new Exception("minimum shell layout");
+        Size=original;
+        using(var surface=new Bitmap(120,68)){
+            foreach(var graphic in new UiGraphic[]{new RingGauge{Fraction=.6},new SlimProgressBar{Fraction=.3},
+                new SparklineBox{Samples=new[]{4d,1d,2d,double.NaN,7d,3d}},new SparklineBox{Bars=true,Samples=new[]{0d,5d}}}){
+                using(graphic){graphic.Size=surface.Size;graphic.DrawToBitmap(surface,new Rectangle(Point.Empty,surface.Size));}
+            }
+        }
+        Console.WriteLine("PASS minimum layout and graphics at scale "+UiTheme.Scale(this));
+        SetAttention(3);
+        mode.PerformClick();
+        if(!Theme.Dark || navigation[1].Count!=3 || stage.BackColor!=Theme.CanvasBg)throw new Exception("theme switch");
+        mode.PerformClick();SetAttention(0);
+        Console.WriteLine("PASS embedded diagnostics, navigation, attention badge and theme switch");
     }
     internal void CheckSceneTab(string summary){
         string path=Path.Combine(Path.GetTempPath(),"2026-12-08_18-05-00_整机诊断报告_"+Guid.NewGuid()+".txt");
@@ -604,8 +680,16 @@ internal sealed partial class Dashboard {
                     }));
                     FaultPackage.Preview(view,path,data.ToString(),FaultChart.Parse(path,data.ToString()),"公网 A 延迟 (ms)");
                 }
-                view.Controls.OfType<TabControl>().Single().SelectedIndex=1;view.Update();
-                using(var bitmap=new Bitmap(view.ClientSize.Width,view.ClientSize.Height)){
+                CaptureRelease(view,Path.Combine(Path.GetDirectoryName(Path.GetFullPath(destination)),"WhereError-report-dialog.png"));
+                var reportTabs=view.Controls.OfType<TabControl>().Single();
+                reportTabs.SelectedIndex=1;view.Update();
+                var chart=reportTabs.SelectedTab.Controls.OfType<UiGraphic>().Single(c=>!(c is PillLabel));
+                var move=chart.GetType().GetMethod("OnMouseMove",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+                move.Invoke(chart,new object[]{new MouseEventArgs(MouseButtons.None,0,chart.Width/2,chart.Height/2,0)});
+                CaptureRelease(view,Path.Combine(Path.GetDirectoryName(Path.GetFullPath(destination)),"WhereError-hover.png"));
+                var selector=reportTabs.SelectedTab.Controls.OfType<ComboBox>().Single();
+                selector.SelectedIndex=1;selector.SelectedIndex=0;view.Update();
+                using(var bitmap=new Bitmap(view.ClientRectangle.Width,view.ClientRectangle.Height)){
                     // Render the client controls directly to exclude the desktop.
                     foreach(Control c in view.Controls)c.DrawToBitmap(bitmap,c.Bounds);
                     bitmap.Save(destination,System.Drawing.Imaging.ImageFormat.Png);
@@ -613,7 +697,7 @@ internal sealed partial class Dashboard {
             }
         }finally{Directory.Delete(dir,true);}
     }
-    internal void Release21(string output,string root){
+    internal void Release22(string output,string root){
         refresh.Stop();
         File.WriteAllText(Path.Combine(root,Health.FileName),
             "检查于 2026-12-10 21:12:00\r\n内存趋势　近期未见持续大幅增长\r\n系统盘　C:\\ 可用 128.6 GiB\r\n存储状态　示例 SSD · Windows 报告健康\r\n"+
@@ -629,45 +713,58 @@ internal sealed partial class Dashboard {
         }
         File.WriteAllText(Path.Combine(root,"repairs.tsv"),"ExampleGame\t"+pivot.AddDays(4).Ticks+"\t待验证");
         OpenTools(0);
-        using(var view=OwnedForms.Single()){
-            var tabs=view.Controls.OfType<TabControl>().Single();
+        {
+            var view=this;
+            action.Text="暂停记录";action.Glyph=UiIcon.Pause;startup.Enabled=true;startup.Text="开机自启 · 已开启";
             running=true;lastReading=DateTime.UtcNow;
             lastFrameState="已采样，未发现帧异常 · 2026-12-10 21:11:56";
             SetReadings(new Dictionary<string,double>{{"CPU temperature C",57},{"GPU 0 temperature C",49},{"Memory load %",48},{"Memory commit %",37}});
-            var health=tabs.SelectedTab.Controls.OfType<Panel>().Single(p=>p.GetType()==typeof(Panel)).Controls.OfType<TextBox>().Single();
-            health.Text=CheckHealth();health.Select(0,0);
-            view.ClientSize=new Size(1090,1160);
+            RefreshShell();
+            tabs.SelectedTab.Controls.OfType<HealthSheet>().Single().ShowData(CheckHealth());
+            view.ClientSize=new Size(UiTheme.Px(this,1160),UiTheme.Px(this,840));
             CaptureRelease(view,Path.Combine(output,"WhereError-health.png"));
             tabs.SelectedIndex=4;
             var tools=tabs.SelectedTab.Controls.OfType<FlowLayoutPanel>().Single();
             var time=tools.Controls.OfType<DateTimePicker>().Single();
             var state=tools.Controls.OfType<ComboBox>().Last();
             if(tools.Controls.OfType<ComboBox>().First().Text!="ExampleGame")throw new InvalidDataException("演示游戏未加载");
-            time.Width=270;
-            view.ClientSize=new Size(1100,790);
+
             CaptureRelease(view,Path.Combine(output,"WhereError-games.png"));
             time.Value=pivot;state.SelectedItem="暂时改善";
             tools.Controls.OfType<Button>().First().PerformClick();
             CaptureRelease(view,Path.Combine(output,"WhereError-repair.png"));
         }
         SaveDemoPreview(Path.Combine(root,"example.png"));
-        healthSummary.Text="1 项需关注　近 24 小时 2 次，最近 2026-12-10 20:38:22　显卡驱动恢复　Display #4101";
-        healthSummary.ForeColor=Color.FromArgb(156,68,24);
-        latestIncident.Text="最近一次异常　2026-12-10 20:38:22　游戏会话卡顿 · ExampleGame　›";
-        countValue.Text="128";
-        recentList.Items.Clear();
+        healthSummary.Set("1 项需关注 · 显卡驱动恢复","近 24 小时发生 2 次 Display #4101");
+        latestIncident.Set("最近异常 · 游戏会话卡顿","ExampleGame · 2026-12-10 20:38:22");
+        cpuCard.Set("57","正常",false,"5 分钟峰值 64 °C","负载 32%",new double[]{42,46,44,51,56,55,64,59,57},.57);
+        gpuCard.Set("49","正常",false,"5 分钟峰值 58 °C","无热限制",new double[]{32,39,37,43,41,48,58,47,49},.49);
+        countCard.Set("128","活跃",false,"帧探测已采样","网络已更新",new double[]{70,84,100,91,120,112,128},.94);
+        SetRowCount(5);int number=0;
+        var notes=new[]{"最长帧间隔 850 ms","公网探测连续两轮恶化","Application Error 1000","停止码 0x116","Application Hang 1002"};
         foreach(string line in new[]{"2026-12-10 20:38:22　游戏会话卡顿 · ExampleGame","2026-12-10 19:52:18　网络波动 · 当日汇总","2026-12-09 21:16:07　软件崩溃 · ExampleGame.exe · 当日汇总","2026-12-08 20:04:02　启动时发现整机异常中断","2026-12-06 19:18:32　软件无响应 · DemoPlayer.exe"}){
-            recentList.Items.Add(new ListViewItem(line.Split('　')){BackColor=recentList.Items.Count%2==0?Color.White:paper});
+            var cols=line.Split('　');rows[number].Bind(cols[0],cols[1],notes[number],null);number++;
         }
         incidents.Items.Clear();incidents.Items.Add("2026-12-09 21:16:07　软件崩溃  ExampleGame.exe  · 当日汇总");incidents.SelectedIndex=0;
-        recentList.Columns[0].Width=260;recentList.Columns[1].Width=recentList.Width-290;
+
+        ClientSize=new Size(UiTheme.Px(this,1120),UiTheme.Px(this,736));
         CaptureRelease(this,Path.Combine(output,"WhereError-home.png"));
+        mode.PerformClick();Size=MinimumSize;
+        CaptureRelease(this,Path.Combine(output,"WhereError-home-dark.png"));
+        Navigate(2);
+        CaptureRelease(this,Path.Combine(output,"WhereError-sensors-dark.png"));
+        mode.PerformClick();ClientSize=new Size(UiTheme.Px(this,1120),UiTheme.Px(this,736));
+        CaptureRelease(this,Path.Combine(output,"WhereError-sensors.png"));
+        SaveReleasePreviews(output,root);
+        SaveCurvePreview(Path.Combine(output,"WhereError-chart.png"),null,null);
     }
     internal void SaveDemoPreview(string destination){
-        refresh.Stop();
-        status.Text="正在后台记录";status.ForeColor=Color.FromArgb(25,109,78);
+        refresh.Stop();Navigate(0);running=true;lastReading=DateTime.UtcNow;detail.Visible=false;
+        status.Text="正在后台记录";status.ForeColor=Theme.SidebarTextActive;
+        healthSummary.Set("1 项需关注 · 显卡驱动恢复","近 24 小时 2 次");SetAttention(1);
+        action.Glyph=UiIcon.Pause;
         detail.Text="监控自检　日志已写入　CPU 温度可用　GPU 温度可用　自启已开启";
-        latestIncident.Enabled=true;latestIncident.Text="最近一次异常　2026-12-06 10:00:00　自动卡顿线索　›";
+        latestIncident.Enabled=true;latestIncident.Set("最近异常 · 自动卡顿线索","2026-12-06 10:00:00");
         action.Text="暂停记录";startup.Text="开机自启 · 已开启";startup.Enabled=true;
         var values=new Dictionary<string,double>{
             {"CPU load %",26},{"示例处理器 | /intelcpu/0/temperature/0 | CPU Package Temperature",57},
@@ -676,14 +773,14 @@ internal sealed partial class Dashboard {
             {"示例显卡 | /gpu-nvidia/0/clock/0 | GPU Core Clock",1575},
             {"Memory load %",48},{"Memory available GiB",16.6}
         };
-        sensors.Text="最近采样　12-06 10:03:00";cpuValue.Text="57 °C";gpuValue.Text="49 °C";countValue.Text=values.Count.ToString();
+        sensors.Text="最近采样　12-06 10:03:00";
         SetReadings(values);currentReport.Enabled=networkReport.Enabled=true;
         incidents.Items.Clear();incidents.Items.Add("12-05_10-24-16_软件崩溃_ExampleGame.exe");incidents.SelectedIndex=0;
-        historyEmpty.Visible=false;recentList.Items.Clear();
+        DrawMetrics();SetRowCount(2);int index=0;
         foreach(var entry in new[]{"10:00:00　自动卡顿 · 公网延迟波动","09:41:12　软件无响应 · ExampleGame.exe"}){
-            var cols=entry.Split('　');recentList.Items.Add(new ListViewItem(cols));
+            var cols=entry.Split('　');rows[index++].Bind(cols[0],cols[1],"",null);
         }
-        incidents.Enabled=report.Enabled=true;
+        incidents.Enabled=report.Enabled=true;RefreshShell();
         using(var image=new Bitmap(Width,Height)){DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));image.Save(destination);}
     }
 }
