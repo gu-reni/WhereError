@@ -40,18 +40,19 @@ internal static class Recorder {
         if(line.Length<46 || line[44]!=' ')return null;
         string json=line.Substring(45);
         using(var sha=SHA256.Create())if(Convert.ToBase64String(sha.ComputeHash(Utf8.GetBytes(json)))!=line.Substring(0,44))return null;
-        return new JavaScriptSerializer().Deserialize<Sample>(json);
+        try{return new JavaScriptSerializer().Deserialize<Sample>(json);}
+        catch(ArgumentException){return null;}catch(InvalidOperationException){return null;}catch(FormatException){return null;}catch(OverflowException){return null;}
     }
     internal static string BootKey(DateTime boot){return boot.ToString("yyyyMMddTHHmmss",System.Globalization.CultureInfo.InvariantCulture);}
-    static void WriteQueue(string dir,BlockingCollection<Sample> queue){
+    internal static void WriteQueue(string dir,BlockingCollection<Sample> queue){
         FileStream file=null;
         var clock=new Stopwatch();
         try{
-            while(!queue.IsCompleted){
+            while(!queue.IsCompleted)try{
                 Sample s;
                 int wait=clock.IsRunning ? Math.Max(0,3000-(int)Math.Min(3000,clock.ElapsedMilliseconds)) : Timeout.Infinite;
                 if(queue.TryTake(out s,wait)){
-                    if(s.scene!=null)try{Tracking.Record(Directory.GetParent(dir).Parent.FullName,s.scene);}catch(IOException){}catch(UnauthorizedAccessException){}
+                    if(s.scene!=null)try{Tracking.Record(Directory.GetParent(dir).Parent.FullName,s.scene);}catch(IOException){CaptureHealth.WriteFailure();}catch(UnauthorizedAccessException){CaptureHealth.WriteFailure();}
                     if(file==null || file.Length>=1024*1024){
                         if(file!=null){file.Flush(true);file.Dispose();}
                         string path=Path.Combine(dir,s.utc.ToString("D19")+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+".log");
@@ -63,8 +64,17 @@ internal static class Recorder {
                 if(file!=null && clock.ElapsedMilliseconds>=3000){
                     file.Flush(true);clock.Reset();
                 }
-            }
-        }finally{if(file!=null)using(file)file.Flush(true);}
+            }catch(IOException){ResetWriter(ref file,clock);}
+            catch(UnauthorizedAccessException){ResetWriter(ref file,clock);}
+        }finally{
+            try{if(file!=null)using(file)file.Flush(true);}
+            catch(IOException){CaptureHealth.WriteFailure();}catch(UnauthorizedAccessException){CaptureHealth.WriteFailure();}
+        }
+    }
+    static void ResetWriter(ref FileStream file,Stopwatch clock){
+        CaptureHealth.WriteFailure();
+        try{if(file!=null)file.Dispose();}catch(IOException){}catch(UnauthorizedAccessException){}
+        file=null;clock.Reset();
     }
 
     internal static int Run(string[] args){
@@ -106,10 +116,15 @@ internal static class Recorder {
                         if(busy)fastUntil=DateTime.UtcNow.AddSeconds(10);
                         var sample=new Sample{utc=DateTime.UtcNow.Ticks,metrics=data,sensorStatus=sensorStatus,sensorUtc=sensorUtc};
                         var traffic=Hardware.LastTraffic;
+                        if(traffic!=null && AutoMonitor.Active(traffic.scene,sample.utc) && fastUntil.Ticks<sample.utc+2*TimeSpan.TicksPerSecond)
+                            fastUntil=DateTime.UtcNow.AddSeconds(2);
                         if(traffic!=null && traffic.scene!=null && traffic.scene.to>lastScene && traffic.scene.to<=sample.utc){
                             sample.scene=traffic.scene;
                         }
-                        reports.Observe(sample);if(queue.TryAdd(sample) && sample.scene!=null)lastScene=sample.scene.to;
+                        CaptureHealth.Observe(sample);
+                        reports.Observe(sample);
+                        if(!queue.TryAdd(sample))CaptureHealth.QueueFull();
+                        else if(sample.scene!=null)lastScene=sample.scene.to;
                     }while(!Shutdown.WaitOne(DateTime.UtcNow<fastUntil?1000:5000));
                 }finally{Shutdown.Set();queue.CompleteAdding();writer.Join();reports.Join();}
             }

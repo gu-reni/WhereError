@@ -157,7 +157,7 @@ internal static class FaultChart {
         while(host.Controls.Count>0)host.Controls[0].Dispose();
         var theme=UiPaint.Palette(host);host.Padding=new Padding(UiTheme.Px(host,12));host.BackColor=theme.Surface;host.ForeColor=theme.TextPrimary;
         if(model.marker==default(DateTime) || model.series.Count+model.timeouts.Count==0){
-            host.Controls.Add(new Label{Text=(model.marker==default(DateTime)?"":model.label+"　"+model.marker.ToString(Format)+"\r\n")+"报告中缺少可绘制的时序采样。可在「报告原文」查看事件证据。",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});return;
+            host.Controls.Add(new Label{Text=(model.marker==default(DateTime)?"":model.label+"　"+model.marker.ToString(Format)+"\r\n")+(text.Contains("短停顿摘要　")?"单次短停顿 · "+(model.spanEnd-model.marker).TotalMilliseconds.ToString("0.#")+" ms。只保留帧间隔和基线，未保存完整曲线。":"报告中缺少可绘制的时序采样。可在「报告原文」查看事件证据。"),Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});return;
         }
         var chart=new Canvas(model){Dock=DockStyle.Fill};
         int padding=UiTheme.Px(host,12);
@@ -181,7 +181,7 @@ internal static class FaultChart {
         selector.SelectedIndex=0;
         host.Controls.Add(chart);host.Controls.Add(selector);layout();
         if(model.stutter && text.Contains("帧采集覆盖")){
-            string[] states={"计划内未采样","采集丢失","已采样，未发现帧异常","有效帧不足或前台未确认","采集失败","无覆盖记录，状态未知","已采样，发现帧异常"};
+            string[] states={ProcessTraffic.Short,ProcessTraffic.Edge,"前台未确认","前台已切换","有效帧不足","计划内未采样","采集丢失","已采样，未发现帧异常","有效帧不足或前台未确认","采集失败","无覆盖记录，状态未知","已采样，发现帧异常"};
             host.Controls.Add(new Label{Dock=DockStyle.Bottom,AutoSize=false,Height=UiTheme.Px(host,39),Text="帧探测记录："+string.Join(" / ",states.Where(state=>text.Contains("　"+state)))+"。各时段见详细报告。"});
         }
     }

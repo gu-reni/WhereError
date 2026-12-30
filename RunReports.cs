@@ -86,6 +86,7 @@ internal sealed class RunReports {
         do{
             try{Refresh(DateTime.UtcNow);}
             catch(Exception e){
+                if(e is IOException || e is UnauthorizedAccessException)CaptureHealth.WriteFailure();
                 try{Render(DateTime.UtcNow,"应用程序事件核对未完成，将重试。"+e.Message);}
                 catch(IOException){}catch(UnauthorizedAccessException){}
             }
@@ -203,7 +204,7 @@ internal sealed class RunReports {
     internal void Render(DateTime now,string status){
         var s=Interlocked.CompareExchange(ref latest,null,null);
         var b=new StringBuilder().AppendLine("WhereError · 当前运行报告").AppendLine(BootPrefix+Recorder.BootKey(boot))
-            .AppendLine("本次开机  "+Stamp(boot)).AppendLine("最近更新  "+Stamp(now)).AppendLine(status)
+            .AppendLine("本次开机  "+Stamp(boot)).AppendLine("最近更新  "+Stamp(now)).AppendLine(status).AppendLine(CaptureHealth.Summary(now))
             .AppendLine().AppendLine("最近采样").AppendLine(s==null?"等待采样。":Describe(s))
             .AppendLine().AppendLine("网络诊断").AppendLine(network.summary)
             .AppendLine().AppendLine("软件和游戏事件（本地时间）");

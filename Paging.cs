@@ -66,6 +66,7 @@ internal sealed class PagingProbe : IDisposable {
 }
 
 internal sealed class PagingEvidence {
+    internal double background=-1;
     internal double available=-1,total=-1,commit=-1,input=-1,output=-1,reads=-1,latency=-1,queue=-1;
     internal double faults=-1,seconds,gameRead=-1,growth,gameGrowth,backgroundMiB;
     internal string growing;
@@ -110,11 +111,18 @@ internal sealed class PagingEvidence {
         }else{
             kind=Quiet;why="本窗口未见低可用内存和游戏集中硬缺页同时出现，无法排除更短的瞬时波动。";
         }
+        bool busy=background>=8;
+        string grade=ordinary || busy || !repeated || kind!=Pressure?"线索":"较强关联";
+        string hint=kind==Pressure?"关闭高内存后台应用":busy?"暂停后台下载": "重复进入同一地图";
+        string candidate=kind==Pressure || kind==Storage || kind==Loading?
+            "\r\n初判　"+grade+"｜"+kind+"｜可用 "+N(available)+" MiB，硬缺页 "+N(faults)+" 次，读取延迟 "+N(latency)+" ms｜"+
+            (busy?"后台读写较多":ordinary?"流畅时也有相近读页":bad.Length<2 || good.Length<3?"可比窗口不足":"全机读写不能确认阻塞游戏")+"｜"+hint:"";
         string text=Prefix+kind+"｜"+why+"硬缺页也可能读取映射文件，无法确认来自分页文件。"+
             "\r\n内存现场　窗口 "+N(seconds)+" 秒，两端最低可用 "+N(available)+" / "+N(total)+" MiB，最高提交率 "+N(commit)+"%，游戏硬缺页 "+N(faults)+" 次，游戏读取 "+N(gameRead)+" MiB/s。"+
             "\r\n分页现场　读入 "+N(input)+" 页/s，写出 "+N(output)+" 页/s，硬缺页读取 "+N(reads)+" 次/s，全机平均读取延迟 "+N(latency)+" ms，平均磁盘队列 "+N(queue)+"。"+
             "\r\n内存对照　低内存伴集中读页，卡顿 "+slowHits+"/"+bad.Length+"，流畅 "+smoothHits+"/"+good.Length+"。"+
             (good.Length<3?"流畅窗口不足 3 个，暂无基线。":"流畅中位数，游戏硬缺页 "+N(baseFault)+" 次/s，系统硬缺页读取 "+N(baseReads)+" 次/s。");
+        text+="\r\n后台单进程最高读写　"+N(background)+" MiB/s。"+candidate;
         if(growing!=null && growth>=32)text+="\r\n后台内存　"+growing+" 私有提交量增加 "+N(growth)+" MiB，达到 "+N(backgroundMiB)+" MiB，不能据此认定内存泄漏。";
         if(gameGrowth>=32)text+="\r\n游戏内存　私有提交量增加 "+N(gameGrowth)+" MiB。";
         return text;

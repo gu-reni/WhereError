@@ -39,16 +39,21 @@ internal sealed class SensorService : ServiceBase {
     }
     void MeasureTraffic(PagingProbe probe){
         int pause;
+        var automatic=new AutoMonitor();
+        bool priorDeep=false;long since=DateTime.UtcNow.Ticks;
         do{
-            bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
-            pause=deep?1000:22000;
+
             TrafficWindow window;
             try{window=ProcessTraffic.Measure(stop,"WhereError.NetworkRates");}
             catch(Exception e){
                 long now=DateTime.UtcNow.Ticks;
                 window=new TrafficWindow{start=now,end=now,status="进程流量统计暂不可用。"+e.Message};
             }
-            if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window,probe);}catch(Exception e){Trace.WriteLine("帧采样暂不可用。"+e.Message);}
+            bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
+            if(deep!=priorDeep){since=DateTime.UtcNow.Ticks;priorDeep=deep;}
+            if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window,probe,deep,since);}catch(Exception e){Trace.WriteLine("帧采样暂不可用。"+e.Message);}
+            pause=automatic.Update(window.scene);
+            if(deep)pause=1000;
             if(window.scene!=null){
                 if(window.scene.to==0)window.scene.to=DateTime.UtcNow.Ticks;
                 window.scene.pauseFrom=DateTime.UtcNow.Ticks;
@@ -111,10 +116,14 @@ internal sealed class SensorService : ServiceBase {
                         computer=Open();
                         do{
                             var sample=Capture(computer);sample.traffic=lastTraffic;sample.driveStatus=driveStatus;
-                            if(Tracking.DeepUntil()>DateTime.UtcNow)Hardware.Interrupts(sample.metrics);
+                            bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
+                            if(deep)Hardware.Interrupts(sample.metrics);
                             else Hardware.ResetInterrupts();
                             Write(view,sample);
-                        }while(!stop.WaitOne(Tracking.DeepUntil()>DateTime.UtcNow?2000:5000));
+                            var scene=sample.traffic==null?null:sample.traffic.scene;
+                            int interval=deep?2000:!AutoMonitor.Active(scene,sample.utc)?5000:scene.automatic==AutoMonitor.Burst?2000:3000;
+                            if(stop.WaitOne(interval))break;
+                        }while(true);
                     }catch(Exception e){
                         Write(view,new Sample{utc=DateTime.UtcNow.Ticks,metrics=new Dictionary<string,double>(),sensorStatus=e.Message,traffic=lastTraffic,driveStatus=driveStatus});
                         stop.WaitOne(15000);

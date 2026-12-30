@@ -10,6 +10,7 @@ internal sealed partial class Dashboard {
     sealed class PointSample {
         internal long At,Frame;
         internal string FrameState;
+        internal FrameScene Scene;
         internal double Cpu,Gpu;
         internal int Count;
     }
@@ -33,7 +34,7 @@ internal sealed partial class Dashboard {
                 if(sample.utc<=after)return result;
                 result.Add(new PointSample{At=sample.utc,Cpu=Metrics.TemperatureValue(sample.metrics,true),
                     Gpu=Metrics.TemperatureValue(sample.metrics,false),Count=sample.metrics.Count,
-                    Frame=sample.scene==null?0:sample.scene.to,FrameState=sample.scene==null?null:sample.scene.state});
+                    Scene=sample.scene,Frame=sample.scene==null?0:sample.scene.to,FrameState=sample.scene==null?null:sample.scene.state});
             }
             if(file==previousFile)break;
         }
@@ -52,6 +53,11 @@ internal sealed partial class Dashboard {
         try{
             var data=await Task.Run(()=>ReadTrend(dir,after,end,previous,offset));
             if(IsDisposed || latestFile==null || Path.GetDirectoryName(latestFile)!=dir)return;
+            var recent=data.FirstOrDefault(p=>p.Scene!=null && p.Frame>frameCheckedAt);
+            if(recent!=null){
+                latestScene=recent.Scene;frameCheckedAt=recent.Frame;
+                lastFrameState=recent.FrameState+" · "+RunReports.Stamp(new DateTime(recent.Frame,DateTimeKind.Utc));
+            }
             trend.AddRange(data);through=end;
             trendFile=file;trendOffset=length;
             if(Visible && currentPage==0)DrawMetrics();
@@ -87,13 +93,16 @@ internal sealed partial class Dashboard {
         string frameState=frame==null || frameCheckedAt>frame.Frame?
             (frameCheckedAt>now.AddMinutes(-1).Ticks?lastFrameState:null):frame.FrameState;
         bool network=File.Exists(NetworkPath) && File.GetLastWriteTimeUtc(NetworkPath)>now.AddSeconds(-45);
-        countCard.Set(fresh?sensorValues.Count.ToString():"—",fresh?"活跃":state,fresh && (frameState??"").StartsWith("采集丢失"),
+        countCard.Set(fresh?sensorValues.Count.ToString():"—",fresh?(AutoMonitor.Active(latestScene,now.Ticks)?latestScene.automatic:"活跃"):state,fresh && (frameState??"").StartsWith("采集丢失"),
             !fresh?"帧探测 —":FrameLabel(frameState),
             !fresh?"网络探测 —":network?"网络已更新":"网络待更新",counts,fresh && peak>0?sensorValues.Count/peak:0);
     }
     static string FrameLabel(string state){
         if(string.IsNullOrEmpty(state))return "帧探测待采样";
-        if(state.StartsWith("采集丢失"))return "帧采集丢失";
+        if(state.StartsWith(ProcessTraffic.Short))return ProcessTraffic.Short;
+        if(state.StartsWith(ProcessTraffic.Edge))return "长间隔待确认";
+        if(state.StartsWith("前台"))return state.Split(' ')[0];
+        if(state.StartsWith("采集丢失") || state.StartsWith("采集失败"))return "帧采集丢失";
         if(state.StartsWith("已采样，发现帧异常"))return "帧探测异常";
         return state.StartsWith("已采样")?"帧探测已采样":"有效帧不足";
     }

@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -48,6 +47,19 @@ internal sealed partial class Dashboard {
         }catch(Exception e){if(!output.IsDisposed)output.Text="读取未完成　"+e.Message;}
         finally{if(!output.IsDisposed)output.Tag=null;}
     }
+    void ShowCoverage(){
+        var since=DateTime.UtcNow.AddMinutes(-5).Ticks;
+        var windows=trend.Where(p=>p.Frame>=since).GroupBy(p=>p.Frame).Select(g=>g.First()).OrderByDescending(p=>p.Frame).ToArray();
+        var lines=new List<string>{running?AutoStatus():"记录未运行","近 5 分钟 · "+windows.Length+" 个帧探测窗口","帧探测为间歇采样，未覆盖的时段不能判断是否流畅。"};
+        if(windows.Length==0)lines.Add("暂无近期窗口，请等待传感器服务刷新。");
+        foreach(var group in windows.GroupBy(p=>p.FrameState))lines.Add(group.Key+"　"+group.Count()+" 个");
+        lines.Add("");
+        lines.AddRange(windows.Select(p=>new DateTime(p.Frame,DateTimeKind.Utc).ToLocalTime().ToString("HH:mm:ss")+"　"+p.FrameState+(p.Scene==null || p.Scene.automatic==null?"":"　"+p.Scene.automatic+" · "+p.Scene.app)));
+        using(var form=new Form{Width=740,Height=560,Font=Font,Text="采样覆盖与记录自检",StartPosition=FormStartPosition.CenterParent}){
+            var details=OutputBox();details.Text=string.Join("\r\n",lines)+"\r\n\r\n"+CheckHealth();
+            details.Select(0,0);form.Controls.Add(details);form.ShowDialog(this);
+        }
+    }
     string CheckHealth(){
         var lines=new List<string>();
         bool fresh=running && lastReading>=Recorder.Boot() && DateTime.UtcNow-lastReading<TimeSpan.FromSeconds(30);
@@ -58,8 +70,21 @@ internal sealed partial class Dashboard {
             if(sensorValues.TryGetValue("Memory load %",out value))lines.Add((value>=90?"关注　":"")+"物理内存已用 "+value+"%");
             if(sensorValues.TryGetValue("Memory commit %",out value))lines.Add((value>=90?"关注　":"")+"系统提交量占上限 "+value+"%");
             lines.Add("网络记录　"+(File.Exists(NetworkPath) && DateTime.UtcNow-File.GetLastWriteTimeUtc(NetworkPath)<TimeSpan.FromSeconds(45)?"近期已更新":"等待有效探测"));
-            lines.Add("帧探测　"+(lastFrameState??"等待窗口完成"));
+            lines.Add("自动采样　"+AutoStatus());
+            lines.Add("帧探测　"+(frameCheckedAt>DateTime.UtcNow.AddMinutes(-1).Ticks?lastFrameState:"等待窗口完成"));
+            try{
+                if(File.GetLastWriteTimeUtc(CurrentPath)>DateTime.UtcNow.AddSeconds(-90))
+                using(var stream=File.Open(CurrentPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                using(var reader=new StreamReader(stream)){
+                    for(int i=0;i<12;i++){
+                        var line=reader.ReadLine();
+                        if(line==null || line=="最近采样")break;
+                        if(line.StartsWith("记录自检　") || line.StartsWith("关注　"))lines.Add(line);
+                    }
+                }
+            }catch(IOException){}catch(UnauthorizedAccessException){}
         }
+        else if(running)lines.Add("关注　近期没有系统记录，请检查后台服务和磁盘空间。");
         foreach(var reading in sensorValues.Where(p=>SensorIndex.Category(p.Key)=="存储" && (p.Key.Contains("Remaining Life") || p.Key.Contains("Percentage Used") || p.Key.Contains("Available Spare"))))
             if(fresh)lines.Add("存储　"+SensorLabels.Name(reading.Key)+"　"+Metrics.Display(reading.Key,reading.Value));
         string cache=Health.Load(Recorder.DefaultRoot,Health.FileName);
@@ -70,6 +95,10 @@ internal sealed partial class Dashboard {
             lines.AddRange(cache.Split('\n').Select(l=>l.TrimEnd()));
         }
         return string.Join("\r\n\r\n",lines);
+    }
+    FrameScene latestScene;
+    string AutoStatus(){
+        return AutoMonitor.Active(latestScene,DateTime.UtcNow.Ticks)?latestScene.automatic+" · "+latestScene.app:"自动监控 · 日常记录";
     }
     string lastFrameState;
     long frameCheckedAt;
@@ -144,12 +173,12 @@ internal sealed partial class Dashboard {
         }));
         var deepStatus=new Label{AutoSize=true,Margin=new Padding(4,8,0,0),ForeColor=accent};
         deepBar.Controls.Add(deepStatus);
-        deep.Text="用于短时间复现问题。下一轮生效，帧探测间隔从约 30 秒缩短到约 9 秒，硬件传感器刷新间隔从 5 秒缩短到 2 秒。到期自动恢复日常记录。\r\n\r\n卡顿记录和游戏档案会保留采样结果。深度模式会记录 DPC 与硬件中断的 CPU 时间占比，可在传感器和故障曲线里查看。蓝屏后可以选择本机 .dmp 文件，按需读取停止码、参数与可用的调用栈。";
+        deep.Text="已自动监控前台游戏和持续渲染的应用，不要求 GPU 高负载。游戏增强约每 15 秒探测一轮，发现帧异常后约每 9 秒一轮，切换前台后按下一轮结果调整。\r\n\r\n手动深度诊断用于短时间复现问题。下一轮生效，帧探测间隔从约 30 秒缩短到约 9 秒，硬件传感器刷新间隔从 5 秒缩短到 2 秒。到期后由软件自动调整采样频率。\r\n\r\n卡顿记录和游戏档案会保留采样结果。深度模式会记录 DPC 与硬件中断的 CPU 时间占比，可在传感器和故障曲线里查看。蓝屏后可以选择本机 .dmp 文件，按需读取停止码、参数与可用的调用栈。";
         var deepPage=ToolPage(tabs,"深度诊断",deep,deepBar);
         var countdown=new Timer{Interval=2000};
         Action countdownTick=()=>{
             var end=Tracking.DeepUntil();
-            deepStatus.Text=!running?"记录未运行":end==DateTime.MinValue?"日常记录":"深度诊断至 "+end.ToLocalTime().ToString("HH:mm:ss");
+            deepStatus.Text=!running?"记录未运行":end==DateTime.MinValue?AutoStatus():"深度诊断至 "+end.ToLocalTime().ToString("HH:mm:ss");
         };
         countdown.Tick+=(o,e)=>countdownTick();tabs.Disposed+=(o,e)=>countdown.Dispose();
         var profile=BuildProfiles(tabs);
@@ -179,19 +208,20 @@ internal sealed partial class Dashboard {
         var when=ClockPicker();var statusBox=Choice("待验证","已解决","暂时改善","仍然存在","暂未复现");
         var rounds=new Tracking.Round[0];
         var notes=new Dictionary<string,string>();
-        string file=Path.Combine(Tracking.Folder,"repairs.tsv");
+        string action="";
         statusBox.Width=106;when.Width=196;
         Action show=()=>{
             var items=rounds.Where(r=>r.name==app.Text && r.deep==(modeBox.SelectedIndex==1)).OrderByDescending(r=>r.at).ToArray();
             pill.Text=statusBox.Text;pill.Fill=Theme.AccentTealSoft;pill.ForeColor=Theme.AccentTeal;
-            box.Set(items,when.Value.ToUniversalTime(),app.Items.Count==0?"尚无可比的前台 DXGI 应用记录。":notice);
+            box.Set(items,when.Value.ToUniversalTime(),app.Items.Count==0?"尚无可比的前台 DXGI 应用记录。":notice==""?action:notice);
             notice="";
         };
         statusBox.SelectedIndexChanged+=(o,e)=>show();
         modeBox.SelectedIndexChanged+=(o,e)=>show();
         app.SelectedIndexChanged+=(o,e)=>{
-            string data;long ticks;
+            string data;long ticks;action="";
             if(notes.TryGetValue(app.Text,out data) && long.TryParse(data.Split('\t')[0],out ticks) && ticks>when.MinDate.Ticks && ticks<when.MaxDate.Ticks){
+                if(data.Split('\t').Length>=3)action=data.Split('\t')[1];
                 when.Value=new DateTime(ticks);statusBox.SelectedItem=data.Split('\t').Last();
             }else{when.Value=DateTime.Now;statusBox.SelectedIndex=0;}
             show();
@@ -199,9 +229,7 @@ internal sealed partial class Dashboard {
         when.ValueChanged+=(o,e)=>show();
         Action load=()=>{
             try{
-                if(File.Exists(file))foreach(string line in File.ReadLines(file)){
-                    var parts=line.Split('\t');if(parts.Length==3)notes[parts[0]]=parts[1]+"\t"+parts[2];
-                }
+                notes=Tracking.Repairs();
                 rounds=Tracking.Rounds(Recorder.DefaultRoot).ToArray();app.Items.Clear();
                 app.Items.AddRange(rounds.OrderByDescending(r=>r.at).Select(r=>r.name).Distinct().ToArray());
                 if(app.Items.Count>0)app.SelectedIndex=0;else show();
@@ -210,9 +238,7 @@ internal sealed partial class Dashboard {
         bar.Controls.Add(app);bar.Controls.Add(modeBox);bar.Controls.Add(when);bar.Controls.Add(statusBox);
         bar.Controls.Add(Command("保存修复标记",()=>{
             if(app.SelectedIndex<0)return;
-            Directory.CreateDirectory(Tracking.Folder);
-            notes[app.Text]=when.Value.Ticks+"\t"+statusBox.Text;
-            RunReports.Write(file,string.Join("\r\n",notes.Select(p=>p.Key+"\t"+p.Value)));
+            Tracking.Repair(app.Text,when.Value,action,statusBox.Text);notes=Tracking.Repairs();
             notice="已保存 · "+statusBox.Text;show();
         },true));bar.Controls.Add(pill);bar.Controls.Add(Command("刷新",load));
         var page=ToolPage(tabs,"游戏与修复追踪",box,bar);

@@ -9,8 +9,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("WhereError")]
-[assembly: System.Reflection.AssemblyVersion("2.3.0.1")]
-[assembly: System.Reflection.AssemblyFileVersion("2.3.0.1")]
+[assembly: System.Reflection.AssemblyVersion("2.4.0.2")]
+[assembly: System.Reflection.AssemblyFileVersion("2.4.0.2")]
 
 internal sealed class MonitorService : ServiceBase {
     Thread worker;
@@ -36,8 +36,8 @@ internal static class App {
     internal static readonly string InstallDir=Path.GetDirectoryName(Recorder.DefaultRoot);
     internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-4.1");
     internal static readonly string Installed=Path.Combine(RuntimeDir,"WhereError.exe");
-    // v2.3 phase one also used Runtime-4.1. Refresh the installed tray executable on upgrade.
-    const string SetupRevision="5";
+    // v2.3 also used Runtime-4.1. Refresh the installed tray executable on upgrade.
+    const string SetupRevision="8";
     internal static bool SetupCurrent(string path){
         try{return File.ReadAllText(path).Trim()==SetupRevision;}
         catch(IOException){return false;}

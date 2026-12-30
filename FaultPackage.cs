@@ -16,18 +16,44 @@ internal static class FaultPackage {
 
     // Construct the shareable report from numeric samples and known evidence types.
     // Raw event fields, hardware labels and archive names may contain arbitrary user text.
-    internal static Dictionary<string,byte[]> Build(string path,string raw,FaultChart.Plot source,string selected,bool hide){
+    internal static Dictionary<string,byte[]> Build(string path,string raw,FaultChart.Plot source,string selected,bool hide,string historyRoot=null){
         var model=new FaultChart.Plot{machine=source.machine,stutter=source.stutter,spanEnd=source.spanEnd,marker=source.marker,label=source.label};
         var csv=new StringBuilder("本地采样时间,指标,读数\r\n");
         var report=new StringBuilder("WhereError · 故障诊断报告\r\n");
         string kind=model.machine?"整机异常中断":model.stutter?"自动卡顿":Path.GetFileName(path).Contains("无响应")?"软件无响应":"软件崩溃";
         report.AppendLine(kind).AppendLine(model.marker==default(DateTime)?"故障时间未知":model.label+"　"+model.marker.ToString(StutterReports.Clock));
         string original=raw;
+        if(model.stutter){
+            if(model.marker!=default(DateTime))report.AppendLine("选中事件　标线为 0 秒"+(model.spanEnd>model.marker?"，恢复于 +"+(model.spanEnd-model.marker).TotalSeconds.ToString("0.###")+" 秒":""));
+            foreach(Match row in Regex.Matches(raw,@"(?m)^整卡通道 \d+　(?:显存 # / # MiB，共享 # MiB，负载 #%|热限制 #，温度 # °C，频率 # MHz，负载 #%)。\r?$".Replace("#",@"(?:\d+(?:\.\d+)?|未知)")))
+                report.AppendLine(row.Value.TrimEnd());
+            if(raw.Contains("采样模式　"))report.AppendLine(raw.Contains("采样模式　深度")?"采样模式　深度":"采样模式　日常");
+            int missing=Regex.Matches(raw,@"(?m)^.{23} 至 .{23}　(?:无覆盖记录，状态未知|采集丢失|采集失败)\r?$").Count;
+            int planned=Regex.Matches(raw,@"(?m)^.{23} 至 .{23}　计划内未采样\r?$").Count;
+            int valid=Regex.Matches(raw,@"(?m)^.{23} 至 .{23}　已采样，(?:发现帧异常|未发现帧异常)\r?$").Count;
+            if(valid+planned+missing>0)report.AppendLine("现场帧覆盖区段　有效 "+valid+"，计划暂停 "+planned+"，缺失或未知 "+missing+"。");
+            foreach(var candidate in Bottleneck.Safe(raw))report.AppendLine(candidate);
+            foreach(Match gap in Regex.Matches(raw,@"(?m)^系统采样缺口　(.{23}) 至 (.{23})\r?$")){
+                DateTime a,b;
+                if(model.marker!=default(DateTime) && DateTime.TryParseExact(gap.Groups[1].Value,StutterReports.Clock,CultureInfo.InvariantCulture,DateTimeStyles.None,out a)
+                    && DateTime.TryParseExact(gap.Groups[2].Value,StutterReports.Clock,CultureInfo.InvariantCulture,DateTimeStyles.None,out b))
+                    report.AppendLine("系统采样缺口　相对标线 "+(a-model.marker).TotalSeconds.ToString("0.###")+" 至 "+(b-model.marker).TotalSeconds.ToString("0.###")+" 秒");
+            }
+        }else if(!model.machine && hide){
+            var incident=ApplicationIncident.Parse(path,raw);
+            if(incident!=null){
+                var same=incident.Related(ApplicationIncident.Read(historyRoot??Recorder.DefaultRoot,incident.at.AddDays(-30),incident.at));
+                report.AppendLine("此前 30 天（含本次）　"+(incident.Signature==null?"版本或签名不可比":
+                    "同版本同签名 "+same.Count(e=>e.Signature==incident.Signature)+" 次")+
+                    "，闪退 "+same.Count(e=>!e.hang)+" 次，无响应 "+same.Count(e=>e.hang)+" 次。");
+            }
+        }
         if(model.machine)raw=raw.Split(new[]{"近期异常重启对比","—— 上次运行报告快照"},StringSplitOptions.None)[0];
         if(model.stutter){string category;ReportBrief.Read(raw,false,out category);report.AppendLine(category);report.AppendLine("厂商服务端　未验证。");}
         foreach(Match m in Regex.Matches(raw,@"(?m)^(?:异常代码\s+|[^\r\n]{0,48}停止码\s+)(?:0x)?([a-fA-F0-9]{1,8})\b").Cast<Match>().GroupBy(m=>m.Groups[1].Value).Select(g=>g.First()))
             report.AppendLine((model.machine?"停止码":"异常代码")+"　0x"+m.Groups[1].Value);
         if(raw.Contains(GameArchive.Legacy))report.AppendLine("本次只保留摘要，缺少独立现场。");
+        if(raw.Contains(ProcessTraffic.Short))report.AppendLine("单次明显停顿，未确认根因。");
         if(raw.Contains("应用帧提交波动"))report.AppendLine("触发线索　应用帧提交间隔波动。");
         if(raw.Contains("网络探测波动"))report.AppendLine("触发线索　两个公网目标连续出现波动。");
         if(raw.Contains("已观察到该 GPU 的热限制标志"))report.AppendLine("已观察到 GPU 热限制。");
@@ -53,6 +79,8 @@ internal static class FaultPackage {
             "内存现场　窗口 # 秒，两端最低可用 # / # MiB，最高提交率 #%，游戏硬缺页 # 次，游戏读取 # MiB/s。",
             "分页现场　读入 # 页/s，写出 # 页/s，硬缺页读取 # 次/s，全机平均读取延迟 # ms，平均磁盘队列 #。",
             @"内存对照　低内存伴集中读页，卡顿 \d+/\d+，流畅 \d+/\d+。(?:流畅窗口不足 3 个，暂无基线。|流畅中位数，游戏硬缺页 # 次/s，系统硬缺页读取 # 次/s。)",
+            "后台单进程最高读写　# MiB/s。",
+            @"后续内存对照　(?:疑似内存压力与分页|疑似存储读取等待|可用内存偏低|未见明显分页压力|游戏读取活动较多)　低内存伴集中读页，卡顿 \d+/\d+，流畅 \d+/\d+。流畅中位数，游戏硬缺页 # 次/s，系统硬缺页读取 # 次/s。",
             "游戏内存　私有提交量增加 # MiB。"})
             foreach(Match value in Regex.Matches(raw,@"(?m)^"+template.Replace("#",n)+@"\r?$"))report.AppendLine(value.Value.TrimEnd());
         foreach(Match value in Regex.Matches(raw,@"(?m)^后台内存　[^\r\n]+ 私有提交量增加 ("+n+") MiB，达到 ("+n+@") MiB，不能据此认定内存泄漏。\r?$"))

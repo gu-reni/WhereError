@@ -11,7 +11,7 @@ internal sealed class ProcessComparison {
     internal sealed class Rate {internal double cpu,disk;}
     internal sealed class Window {
         internal PagingEvidence paging;
-        internal long game,at; internal int pid; internal bool slow;
+        internal long game,at,incident; internal int pid; internal bool slow,deep,updated;
         internal Dictionary<string,Rate> rates=new Dictionary<string,Rate>();
     }
     [DllImport("ntdll")] static extern int NtQuerySystemInformation(int kind,IntPtr buffer,int length,out int used);
@@ -75,14 +75,24 @@ internal sealed class ProcessComparison {
     readonly Queue<Window> recent=new Queue<Window>();
     internal string PagingReport(Window w){
         if(w==null || w.paging==null)return PagingEvidence.Absent;
-        return w.paging.Explain(recent.Where(v=>v.game==w.game && v.pid==w.pid));
+        w.paging.background=w.rates.Values.Select(r=>r.disk).DefaultIfEmpty(-1).Max();
+        return w.paging.Explain(recent.Where(v=>v.game==w.game && v.pid==w.pid && v.deep==w.deep && Math.Abs(v.at-w.at)<=TimeSpan.TicksPerMinute*30));
+    }
+    internal string Later(Window w){
+        var last=recent.LastOrDefault(v=>v.slow && v.game==w.game && v.pid==w.pid && v.deep==w.deep && v.at<=w.at);
+        if(last==null || last.updated || last.paging==null || !last.paging.Complete ||
+            recent.Count(v=>!v.slow && v.game==w.game && v.pid==w.pid && v.deep==w.deep && v.at>last.at &&
+                v.paging!=null && v.paging.Complete)<3)return null;
+        last.updated=true;w.incident=last.incident;
+        return PagingReport(last);
     }
     internal string Observe(Window w){
         recent.Enqueue(w);
         while(recent.Count>40 || recent.Peek().at<w.at-TimeSpan.TicksPerMinute*30)recent.Dequeue();
-        var same=recent.Where(v=>v.game==w.game && v.pid==w.pid).ToArray();
+        var same=recent.Where(v=>v.game==w.game && v.pid==w.pid && v.deep==w.deep && Math.Abs(v.at-w.at)<=TimeSpan.TicksPerMinute*30).ToArray();
         var bad=same.Where(v=>v.slow).ToArray();var good=same.Where(v=>!v.slow).ToArray();
         if(!w.slow && (bad.Length<2 || good.Length!=3))return null;
+        if(!w.slow)w.incident=bad.Last().incident;
         string counts="同一游戏进程近期可比窗口：卡顿 "+bad.Length+"，平稳 "+good.Length+"。";
         if(bad.Length<2 || good.Length<3)return counts+"至少需要 2 个卡顿窗口和 3 个平稳窗口。";
         var hits=new List<Tuple<double,string>>();

@@ -94,6 +94,11 @@ internal static class ReportBrief {
             if(start>=0 && (start==0 || Regex.IsMatch(line.Substring(0,start),@"^\d{4}-.+\s$"))){
                 string detail=line.Substring(start+"应用帧提交波动　".Length);
                 string process=detail.Split(new[]{"（PID "},StringSplitOptions.None)[0];
+                if(detail.Contains(ProcessTraffic.Short)){
+                    types.Add(ProcessTraffic.Short);
+                    conclusions.Add("前台帧提交出现一次明显停顿，前后帧稳定。无法仅凭这次停顿判断诱因。");
+                    evidence.Add(detail);continue;
+                }
                 types.Add(Software);
                 conclusions.Add("本机应用出现长帧"+(process==detail?"":"："+process)+(detail.Contains("前台画面冻结")?"。前台渲染在连续提交帧后停顿，随后恢复。":"。同一交换链反复出现长帧。")+"具体诱因尚未确定。");
                 evidence.Add(detail);

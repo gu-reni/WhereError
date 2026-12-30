@@ -113,7 +113,8 @@ internal sealed partial class Dashboard {
         body.Disposed+=(o,e)=>tips.Dispose();
         tips.SetToolTip(cpuCard,"近 5 分钟的采样峰值。90 °C 起提示偏高，仅供参考，实际温限因型号而异。");
         tips.SetToolTip(gpuCard,"85 °C 起提示偏高，仅供参考。热限制状态来自显卡报告的标志。");
-        tips.SetToolTip(countCard,"柱状图显示近 5 分钟各时段采到的最多指标数。进度条为当前指标数相对峰值的比例。");
+        countCard.Cursor=Cursors.Hand;countCard.Click+=(o,e)=>ShowCoverage();
+        tips.SetToolTip(countCard,"点击查看帧采样覆盖和记录自检。柱状图显示近 5 分钟各时段采到的最多指标数。进度条为当前指标数相对峰值的比例。");
         var cards=EqualCards(cpuCard,gpuCard,countCard);body.Controls.Add(cards,0,2);
         Action scaleHome=()=>{
             body.SuspendLayout();

@@ -134,7 +134,7 @@ internal sealed partial class Dashboard : Form {
             }
             foreach(var line in tail.Split('\n').Reverse()){
                 var s=Recorder.Decode(line);if(s==null)continue;
-                if(s.scene!=null && s.scene.to>frameCheckedAt){frameCheckedAt=s.scene.to;lastFrameState=s.scene.state+" · "+RunReports.Stamp(new DateTime(s.scene.to,DateTimeKind.Utc));}
+                if(s.scene!=null && s.scene.to>frameCheckedAt){latestScene=s.scene;frameCheckedAt=s.scene.to;lastFrameState=s.scene.state+" · "+RunReports.Stamp(new DateTime(s.scene.to,DateTimeKind.Utc));}
                 if(last==null){last=s;foreach(var p in s.metrics)values[p.Key]=p.Value;}
                 if(last.utc-s.utc>20*TimeSpan.TicksPerSecond)break;
                 if(s.sensorUtc>0 && last.utc-s.sensorUtc<=20*TimeSpan.TicksPerSecond){

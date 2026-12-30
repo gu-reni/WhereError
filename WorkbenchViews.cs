@@ -132,7 +132,7 @@ internal sealed class HealthSheet : Sheet {
 internal sealed class GameSheet : Sheet {
     sealed class Stats {
         internal int bad,count;
-        internal string start,phase;
+        internal string start,phase,detail;
         internal double Rate {get{return count==0?0:100d*bad/count;}}
         internal string Label {get{return count==0?"—":Rate.ToString("0.0")+"%";}}
         internal Stats(Tracking.Round[] data){count=data.Length;bad=data.Count(r=>r.bad);}
@@ -144,6 +144,8 @@ internal sealed class GameSheet : Sheet {
         message=note;
         before=new Stats(data.Where(r=>r.at<pivot).ToArray());
         after=new Stats(data.Where(r=>r.at>=pivot).ToArray());
+        before.detail=Tracking.Details(data.Where(r=>r.at<pivot).ToArray());
+        after.detail=Tracking.Details(data.Where(r=>r.at>=pivot).ToArray());
         sessions=data.GroupBy(r=>r.session).Take(30).Select(group=>{
             var a=group.ToArray();long ticks;
             DateTime start=long.TryParse(group.Key,out ticks) && ticks>0 && ticks<=DateTime.MaxValue.Ticks?new DateTime(ticks,DateTimeKind.Utc):a.Last().at;
@@ -152,7 +154,7 @@ internal sealed class GameSheet : Sheet {
         AccessibleName=Tracking.Stats(data)+" "+Tracking.Compare(data,pivot);
         AutoScrollPosition=Point.Empty;Arrange();
     }
-    protected override int ContentHeight {get{return sessions.Length==0?140:360+sessions.Length*38;}}
+    protected override int ContentHeight {get{return sessions.Length==0?140:448+sessions.Length*38;}}
     Color Tone(double rate){return rate>=5?t.Danger:rate>=3?t.Badge:t.AccentTeal;}
     protected override void Draw(Graphics g){
         if(sessions.Length==0){
@@ -183,11 +185,19 @@ internal sealed class GameSheet : Sheet {
             using(var pen=new Pen(t.AccentTeal,P(1)){DashStyle=DashStyle.Dash})g.DrawLine(pen,P(mark),P(170),P(mark),P(268));
             Line(g,"修复时间线",mark-35,147,82,t.AccentTeal,11,true,true);
         }
-        Card(g,0,312,W,ContentHeight-312);
+        Card(g,0,312,W,78);
+        foreach(bool right in new[]{false,true}){
+            int x=right?W/2+8:16;
+            var info=(right?after:before).detail.Split('\n');
+            Line(g,(right?"后　":"前　")+info[0].Trim(),x,318,W/2-20,t.TextPrimary,12,true);
+            if(info.Length>1)Line(g,info[1],x,341,W/2-20,t.TextSecondary,12);
+        }
+        Line(g,"每场按首尾观测跨度折算，最短 1 分钟。变化仅供对照，不能证明因果。",16,362,W-32,t.TextMuted,11);
+        Card(g,0,400,W,ContentHeight-400);
         int a=W*34/100,b=W*53/100,c=W*74/100;
-        Line(g,"启动时间",16,323,a-16,t.TextMuted);Line(g,"阶段",a,323,84,t.TextMuted);
-        Line(g,"卡顿 / 有效窗口",b,323,c-b,t.TextMuted);Line(g,"卡顿占比",c,323,W-c,t.TextMuted);
-        int y=357;
+        Line(g,"启动时间",16,411,a-16,t.TextMuted);Line(g,"阶段",a,411,84,t.TextMuted);
+        Line(g,"卡顿 / 有效窗口",b,411,c-b,t.TextMuted);Line(g,"卡顿占比",c,411,W-c,t.TextMuted);
+        int y=445;
         foreach(var s in sessions){
             Line(g,s.start,16,y,a-16,t.TextSecondary);
             Pill(g,s.phase,a,y,66,s.phase=="修复后"?t.AccentTeal:t.TextMuted,s.phase=="修复后"?t.AccentTealSoft:t.SurfaceHover);

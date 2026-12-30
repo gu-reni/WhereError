@@ -7,19 +7,97 @@ using System.Text;
 internal sealed class StutterReports {
     internal const string Folder="自动卡顿";
     readonly string root;
+    // Reuse only exact, previously verified journal rows while incidents overlap.
+    readonly Dictionary<string,Sample> recentRows=new Dictionary<string,Sample>(StringComparer.Ordinal);
+    DateTime lastUse;
     DateTime lastFrame,lastNetwork;
     long seenFrame;
     TrafficWindow previousTraffic;
+    const string Waiting="\r\n等待后续两分钟采样。\r\n补齐范围　";
+    // Share a bounded slice when several interrupted events overlap.
+    sealed class RecoveryWindow {
+        string source;
+        DateTime from,to;
+        readonly List<Sample> samples=new List<Sample>();
+        readonly List<FrameScene> scenes=new List<FrameScene>();
+        internal string Tail(string session,DateTime at){
+            DateTime end=at.AddMinutes(2);
+            if(session!=source || at<from || end>to){
+                samples.Clear();scenes.Clear();
+                from=at.AddMinutes(-2);to=end.AddMinutes(2);
+                ReadWindow(from,to,session,samples,scenes);
+                source=session;
+            }
+            return DescribeWindow(at,end,null,samples.Where(s=>s.utc>=at.Ticks && s.utc<=end.Ticks).ToList(),
+                scenes.Where(s=>Math.Max(s.to,s.pauseUntil)>=at.Ticks && s.from<=end.Ticks).ToList());
+        }
+    }
     sealed class GameReport {
+        internal string interrupted;
         internal string head,session,key;
         internal DateTime at;
         internal NetworkEvidence evidence;
-        internal string Text(string network,bool finished,GameArchive archive=null){
+        internal string Text(string network,bool finished,GameArchive archive=null,RecoveryWindow recovery=null,Dictionary<string,Sample> cache=null){
             string body=head;
             if(evidence!=null)body=body.Replace(NetworkSlot,evidence.Text());
-            if(!finished)return body+"\r\n等待后续两分钟采样。";
-            string tail=MarkWindow(at,at.AddMinutes(2),session,network);
+            if(!finished)return body+Waiting+Path.GetFileName(session)+" "+at.Ticks+" "+at.AddSeconds(140).Ticks;
+            string tail=recovery!=null?recovery.Tail(session,at):MarkWindow(at,at.AddMinutes(2),session,interrupted==null?network:null,cache);
+            if(interrupted!=null)body+="\r\n"+interrupted+"。仅恢复原启动已保存的采样，缺失的网络及进程数据无法补回。";
             return body+"\r\n后两分钟\r\n"+(archive==null?tail:archive.Compact(tail));
+        }
+    }
+    // Recovery is bounded to recent reports, runs once before the network worker starts
+    // publishing, and never trusts a path supplied by the report.
+    internal void Recover(DateTime now,DateTime boot){
+        string folder=Path.Combine(root,"reports",Folder);
+        if(!Directory.Exists(folder) || (File.GetAttributes(folder)&FileAttributes.ReparsePoint)!=0)return;
+        var recovery=new RecoveryWindow();
+        foreach(var info in new DirectoryInfo(folder).GetFiles("*_自动卡顿线索.txt")
+            .Where(f=>f.LastWriteTimeUtc>=now.AddDays(-7) && (f.Attributes&FileAttributes.ReparsePoint)==0)
+            .OrderByDescending(f=>f.LastWriteTimeUtc).Take(32)){
+            try{
+                string file=info.FullName;
+                if(ReportFiles.Deleted(root,file))continue;
+                string raw=RunReports.Read(file);
+                if(!raw.Contains(Waiting))continue;
+                var archive=GameArchive.IsGame(file)?new GameArchive(raw):null;
+                if(archive==null && !FaultChart.Daily(file))continue;
+                var items=archive==null?RunReports.Sections(raw).ToList():archive.entries;
+                var active=new List<GameReport>();bool changed=false;
+                for(int i=0;i<items.Count;i++){
+                    int pos=items[i].LastIndexOf(Waiting,StringComparison.Ordinal);
+                    if(pos<0)continue;
+                    string head=items[i].Substring(0,pos);
+                    var fields=items[i].Substring(pos+Waiting.Length).Trim().Split(' ');
+                    DateTime origin;long at,deadline;
+                    if(fields.Length!=3 || !DateTime.TryParseExact(fields[0],"yyyyMMddTHHmmss",System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.AssumeUniversal|System.Globalization.DateTimeStyles.AdjustToUniversal,out origin) ||
+                        !long.TryParse(fields[1],out at) || !long.TryParse(fields[2],out deadline) || at<origin.Ticks || at<TimeSpan.TicksPerDay || at>now.Ticks ||
+                        deadline-at!=140*TimeSpan.TicksPerSecond || origin>boot.AddSeconds(1)){
+                        items[i]=head+"\r\n补齐已结束，原启动或时间范围无法确认。";changed=true;continue;
+                    }
+                    string dir=Path.Combine(root,"sessions",Recorder.BootKey(origin));
+                    if(!Directory.Exists(dir) || (File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0){
+                        items[i]=head+"\r\n补齐已结束，原启动日志不可用，后续采样缺失。";changed=true;continue;
+                    }
+                    bool same=fields[0]==Recorder.BootKey(boot);
+                    var report=new GameReport{head=head,at=new DateTime(at,DateTimeKind.Utc),session=dir,key=GameArchive.Key(head),
+                        interrupted=same?"记录服务曾中断":"已跨启动，未使用本次开机采样"};
+                    if(!same || now.Ticks>=deadline){
+                        items[i]=report.Text(null,true,archive,recovery);changed=true;
+                    }else active.Add(report);
+                }
+                if(changed)ReportFiles.Publish(root,file,archive==null?string.Join(RunReports.Divider,items):archive.Save());
+                if(active.Count==0)continue;
+                if(archive!=null)pending[file]=active;
+                else{
+                    var day=new Day{previous=""};
+                    day.items.AddRange(active);
+                    var rest=items.Where(s=>!s.Contains(Waiting)).ToArray();
+                    if(rest.Length>0)day.previous=RunReports.Divider+string.Join(RunReports.Divider,rest);
+                    days[file]=day;
+                }
+            }catch(ArgumentException){continue;}catch(IOException){CaptureHealth.WriteFailure();}catch(UnauthorizedAccessException){CaptureHealth.WriteFailure();}
         }
     }
     const string NetworkSlot="\u001fnetwork\u001f";
@@ -38,17 +116,30 @@ internal sealed class StutterReports {
     }
     long lastControl;
     void RefreshComparison(TrafficWindow t){
-        if(t==null || t.scene==null || t.scene.to<=lastControl || t.frameEvidence!=null || t.comparison==null || t.frameProcessStart<=0)return;
+        if(t==null || t.scene==null || t.scene.to<=lastControl || t.frameEvidence!=null || (t.comparison==null && t.paging==null) || t.frameProcessStart<=0)return;
         lastControl=t.scene.to;
         string file=GamePath(t);
         if(!File.Exists(file))return;
         string raw=RunReports.Read(file);
-        Func<string,string> update=content=>System.Text.RegularExpressions.Regex.Replace(content,@"(?m)^进程对照　[^\r\n]*",m=>"进程对照　"+t.comparison);
         var archive=new GameArchive(raw);
-        if(archive.entries.Count==0)return;
-        string changed=update(archive.entries[0]);
-        if(changed==archive.entries[0])return;
-        archive.entries[0]=changed;
+        int index=archive.entries.FindIndex(e=>e.Contains("进程对照　") &&
+            (t.controlFor==0 || e.Contains(Span+Local(t.controlFor))) &&
+            !e.Contains("采样模式　"+(t.scene.deep?"日常":"深度")));
+        if(index<0)return;
+        Func<string,string> update=content=>{
+            string note="";
+            if(t.paging!=null && !content.Contains("后续内存对照　")){
+                var rows=t.paging.Split('\n');
+                note+="\r\n后续内存对照　"+rows[0].Split('｜')[0].Replace(PagingEvidence.Prefix,"")+"　"+
+                    (rows.FirstOrDefault(l=>l.StartsWith("内存对照　"))??"").Trim().Replace("内存对照　","");
+            }
+            if(t.comparison!=null && !content.Contains("后续进程对照\r\n"))note+="\r\n后续进程对照\r\n进程对照　"+t.comparison;
+            int pos=content.IndexOf("\r\n前两分钟",StringComparison.Ordinal);
+            return pos<0?content+note:content.Insert(pos,note);
+        };
+        string changed=update(archive.entries[index]);
+        if(changed==archive.entries[index])return;
+        archive.entries[index]=changed;
         List<GameReport> queue;
         if(pending.TryGetValue(file,out queue)){
             var latest=queue.LastOrDefault(g=>g.key==GameArchive.Key(changed));
@@ -56,9 +147,14 @@ internal sealed class StutterReports {
         }
         ReportFiles.Publish(root,file,archive.Save());
     }
-    void CompleteGames(string network,DateTime now,TrafficWindow traffic){
+    void Fill(GameReport g,GameArchive archive,string network,bool done,DateTime now){
+        int i=archive.entries.FindIndex(e=>GameArchive.Key(e)==g.key);
+        if(i>=0){archive.entries[i]=g.Text(network,done,archive,null,recentRows);lastUse=now;}
+    }
+    void CompleteGames(string network,DateTime now,TrafficWindow traffic,string incoming){
         if(pending.Count==0)return;
         foreach(var pair in pending.ToArray()){
+            if(pair.Key==incoming)continue;
             GameArchive archive=null;
             var list=pair.Value;
             if(!File.Exists(pair.Key)){pending.Remove(pair.Key);continue;}
@@ -66,8 +162,7 @@ internal sealed class StutterReports {
                 bool done=now>=g.at.AddSeconds(140);
                 if(!(g.evidence!=null && g.evidence.Add(traffic)) && !done)continue;
                 if(archive==null)archive=new GameArchive(RunReports.Read(pair.Key));
-                int i=archive.entries.FindIndex(e=>GameArchive.Key(e)==g.key);
-                if(i>=0)archive.entries[i]=g.Text(network,done,archive);
+                Fill(g,archive,network,done,now);
             }
             if(archive==null)continue;
             ReportFiles.Publish(root,pair.Key,archive.Save());
@@ -75,7 +170,7 @@ internal sealed class StutterReports {
             if(list.Count==0)pending.Remove(pair.Key);
         }
     }
-    void RecordGame(TrafficWindow t,string network,NetworkEvidence incident){
+    void RecordGame(TrafficWindow t,string network,NetworkEvidence incident,DateTime now){
         string extra=incident==null?"":NetworkSlot;
         DateTime at=new DateTime(t.frameUtc,DateTimeKind.Utc);
         string file=GamePath(t);
@@ -87,15 +182,33 @@ internal sealed class StutterReports {
         string ms=((t.frameEndUtc-t.frameUtc)/10000.0).ToString("0.###",System.Globalization.CultureInfo.InvariantCulture);
         string first=t.frameEvidence.Split('\r','\n')[0];
         string sessionDir=Path.Combine(root,"sessions",Recorder.BootKey(Recorder.Boot()));
+        // Fold due tails and the incoming incident into a single atomic publish.
+        List<GameReport> queue;
+        if(pending.TryGetValue(file,out queue))foreach(var g in queue){
+            bool done=now>=g.at.AddSeconds(140);
+            if((g.evidence!=null && g.evidence.Add(t)) || done)Fill(g,archive,network,done,now);
+        }
+        bool compact=first.Contains(ProcessTraffic.Short) && incident==null;
         string head="WhereError · 游戏会话　最近卡顿 "+Local(t.frameUtc)+"　"+first.Split(new[]{"（PID "},StringSplitOptions.None)[0]+"\r\n"+
             "卡顿记录　"+interval+"　"+ms+" ms　"+first+"\r\n本次现场\r\n应用帧提交波动　"+t.frameEvidence+
-            "\r\n"+Span+interval+"\r\n最长帧间隔 "+ms+" ms\r\n"+(t.paging??PagingEvidence.Absent)+"\r\n进程对照　"+(t.comparison??"此记录没有可用的进程对照。")+"\r\n"+extra+
-            "\r\n帧探测为间歇采样，次数仅代表观测到异常的窗口数。加载或暂停也可能使帧提交中断。\r\n前两分钟\r\n"+archive.Compact(MarkWindow(at.AddMinutes(-2),at,sessionDir,network));
+            "\r\n"+Span+interval+"\r\n最长帧间隔 "+ms+" ms\r\n";
+        if(compact){
+            archive.entries.Insert(0,head+"短停顿摘要　前台与前后帧已确认，仅保留区间和基线，不计入旧版卡顿率。");
+            ReportFiles.Publish(root,file,archive.Save());
+            if(queue!=null)queue.RemoveAll(g=>now>=g.at.AddSeconds(140));
+            return;
+        }
+        var samples=new List<Sample>();var scenes=new List<FrameScene>();
+        ReadWindow(at.AddMinutes(-2),at,sessionDir,samples,scenes,recentRows);lastUse=at;
+        head+="采样模式　"+(t.scene!=null && t.scene.deep?"深度":"日常")+"\r\n"+
+            Bottleneck.Graphics(samples,t.scene,t.frameUtc)+"\r\n";
+        head+=(t.paging??PagingEvidence.Absent)+"\r\n进程对照　"+(t.comparison??"此记录没有可用的进程对照。")+"\r\n"+extra+
+            "\r\n帧探测为间歇采样，次数仅代表观测到异常的窗口数。加载或暂停也可能使帧提交中断。\r\n前两分钟\r\n"+archive.Compact(DescribeWindow(at.AddMinutes(-2),at,network,samples,scenes));
         var report=new GameReport{head=head,key=GameArchive.Key(head),at=at,session=sessionDir,evidence=incident};
         archive.entries.Insert(0,report.Text(network,false));
         ReportFiles.Publish(root,file,archive.Save());
-        List<GameReport> queue;
-        if(!pending.TryGetValue(file,out queue))pending[file]=queue=new List<GameReport>();
+        if(queue==null)pending[file]=queue=new List<GameReport>();
+        else queue.RemoveAll(g=>now>=g.at.AddSeconds(140));
         queue.Add(report);
     }
     internal StutterReports(string root){this.root=root;}
@@ -163,7 +276,10 @@ internal sealed class StutterReports {
         file=ReportFiles.NextBucket(root,file);
         Day day;
         if(!days.TryGetValue(file,out day))day=new Day{previous=File.Exists(file)?RunReports.Divider+RunReports.Read(file):""};
-        if(incident!=null && day.previous.Contains("网络异常首轮　"+Local(incident.start.Ticks)))return;
+        if(incident!=null){
+            string marker="网络异常首轮　"+Local(incident.start.Ticks);
+            if(day.previous.Contains(marker) || day.items.Any(g=>g.head.Contains(marker)))return;
+        }
         days[file]=day;
         string head="WhereError · 自动卡顿线索　"+RunReports.Stamp(at)+"\r\n"+text+
             "\r\n探测目标与游戏线路可能不同，帧提交间隔也会受加载、切换窗口影响。\r\n前两分钟\r\n"+MarkWindow(at.AddMinutes(-2),at,session,network);
@@ -172,7 +288,10 @@ internal sealed class StutterReports {
     }
     internal void Observe(DateTime now,NetRound[] rounds,TrafficWindow traffic){
         string network=Path.Combine(root,NetworkMonitor.ReportName);
-        CompleteGames(network,now,traffic);
+        if(recentRows.Count>0 && now-lastUse>TimeSpan.FromSeconds(160))recentRows.Clear();
+        bool newFrame=traffic!=null && traffic.frameEvidence!=null && traffic.frameUtc>seenFrame && traffic.frameUtc<=now.Ticks && now.Ticks-traffic.frameUtc<TimeSpan.TicksPerMinute;
+        bool game=newFrame && traffic.framePid>0 && traffic.frameProcessStart>0 && traffic.frameEndUtc>traffic.frameUtc;
+        CompleteGames(network,now,traffic,game?GamePath(traffic):null);
         if(days.Count>0)foreach(var pair in days.ToArray()){
             bool refresh=false;
             foreach(var g in pair.Value.items)
@@ -192,12 +311,11 @@ internal sealed class StutterReports {
         }
         if(traffic!=null && traffic.top!=null && traffic.status==null)previousTraffic=traffic;
         if(previousTraffic!=null && now.Ticks-previousTraffic.end>TimeSpan.TicksPerMinute)previousTraffic=null;
-        if(traffic!=null && traffic.frameEvidence!=null && traffic.frameUtc>seenFrame && traffic.frameUtc<=now.Ticks && now.Ticks-traffic.frameUtc<TimeSpan.TicksPerMinute){
+        if(newFrame){
             seenFrame=traffic.frameUtc;
-            bool game=traffic.framePid>0 && traffic.frameProcessStart>0 && traffic.frameEndUtc>traffic.frameUtc;
             bool overlap=incident!=null && traffic.frameUtc<=incident.end.Ticks && traffic.frameEndUtc>=incident.start.Ticks;
             if(game){
-                RecordGame(traffic,network,overlap?incident:null);
+                RecordGame(traffic,network,overlap?incident:null,now);
                 if(overlap)incident=null;
             }else if(now-lastFrame>=TimeSpan.FromMinutes(5)){
                 RecordDaily(new DateTime(traffic.frameUtc,DateTimeKind.Utc),network,"应用帧提交波动　"+traffic.frameEvidence,null,now);
@@ -227,8 +345,12 @@ internal sealed class StutterReports {
         add(cursor,to.Ticks,"无覆盖记录，状态未知");
         return b.ToString();
     }
-    internal static string MarkWindow(DateTime from,DateTime to,string session,string networkPath){
+    internal static string MarkWindow(DateTime from,DateTime to,string session,string networkPath,Dictionary<string,Sample> cache=null){
         var samples=new List<Sample>();var scenes=new List<FrameScene>();
+        ReadWindow(from,to,session,samples,scenes,cache);
+        return DescribeWindow(from,to,networkPath,samples,scenes);
+    }
+    internal static void ReadWindow(DateTime from,DateTime to,string session,List<Sample> samples,List<FrameScene> scenes,Dictionary<string,Sample> cache=null){
         if(Directory.Exists(session))foreach(var path in Directory.GetFiles(session,"*.log").OrderByDescending(p=>p)){
             long first;
             if(!long.TryParse(Path.GetFileName(path).Split('-')[0],out first) || first>to.AddMinutes(1).Ticks)continue;
@@ -237,15 +359,36 @@ internal sealed class StutterReports {
                 using(var reader=new StreamReader(stream)){
                     string line;
                     while((line=reader.ReadLine())!=null){
-                        var s=Recorder.Decode(line);
-                        if(s!=null && s.scene!=null && s.scene.pauseUntil>=from.Ticks && s.scene.from<=to.Ticks)scenes.Add(s.scene);
+                        int offset=line.IndexOf("\"utc\":",StringComparison.Ordinal);
+                        long tick;
+                        if(offset>=0 && offset+24<line.Length && long.TryParse(line.Substring(offset+6,18),out tick) &&
+                            line[offset+24]==',' && (tick<from.Ticks-TimeSpan.TicksPerMinute || tick>to.Ticks+TimeSpan.TicksPerMinute))continue;
+                        Sample s;
+                        if(cache==null || !cache.TryGetValue(line,out s)){
+                            s=Recorder.Decode(line);
+                            if(cache!=null && s!=null && line.Length<=24576){
+                                if(cache.Count>=192)cache.Clear();
+                                cache[line]=s;
+                            }
+                        }
+                        if(s!=null && s.scene!=null && Math.Max(s.scene.to,s.scene.pauseUntil)>=from.Ticks && s.scene.from<=to.Ticks)scenes.Add(s.scene);
                         if(s!=null && s.utc>=from.Ticks && s.utc<=to.Ticks)samples.Add(s);
                     }
                 }
             }catch(FileNotFoundException){}
             if(first<=from.AddMinutes(-1).Ticks)break;
         }
-        var b=new StringBuilder(IncidentDetails.Timeline(samples,new Fact[0],from,to)).Append(FrameCoverage(scenes,from,to)).AppendLine("网络探测");
+    }
+    static string DescribeWindow(DateTime from,DateTime to,string networkPath,List<Sample> samples,List<FrameScene> scenes){
+        var b=new StringBuilder(IncidentDetails.Timeline(samples,new Fact[0],from,to));
+        DateTime cursor=from;
+        foreach(var sample in samples.OrderBy(s=>s.utc)){
+            var next=new DateTime(sample.utc,DateTimeKind.Utc);
+            if((next-cursor).TotalSeconds>8)b.AppendLine("系统采样缺口　"+Local(cursor.Ticks)+" 至 "+Local(next.Ticks));
+            cursor=next;
+        }
+        if((to-cursor).TotalSeconds>8)b.AppendLine("系统采样缺口　"+Local(cursor.Ticks)+" 至 "+Local(to.Ticks));
+        b.Append(FrameCoverage(scenes,from,to)).AppendLine("网络探测");
         bool seen=false,include=false,hasNetwork=false;
         if(File.Exists(networkPath))foreach(string line in RunReports.Read(networkPath).Split('\n')){
             if(line.StartsWith("近期时间线")){seen=true;continue;}

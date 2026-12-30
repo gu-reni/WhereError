@@ -329,14 +329,17 @@ internal sealed class NetworkMonitor {
         lastWrite=n.at;lastDiagnosis=diagnosis;lastContention=contention;
     }
     void Loop(){
+        try{stutters.Recover(DateTime.UtcNow,Recorder.Boot());}
+        catch(IOException){CaptureHealth.WriteFailure();}catch(UnauthorizedAccessException){CaptureHealth.WriteFailure();}
         do{
             try{Update(Sample(),Hardware.LastTraffic);}
             catch(Exception e){
+                if(e is IOException || e is UnauthorizedAccessException)CaptureHealth.WriteFailure();
                 recent.Clear();lastSpike=null;previousPath=null;lastDiagnosis=null;summary="网络诊断暂不可用："+e.Message;
                 try{RunReports.Write(Path.Combine(root,ReportName),"WhereError · 网络诊断报告\r\n"+RunReports.Stamp(DateTime.UtcNow)+"  "+summary);}catch(IOException){}catch(UnauthorizedAccessException){}
             }
             try{stutters.Observe(DateTime.UtcNow,recent.ToArray(),Hardware.LastTraffic);}
-            catch(IOException e){summary+=" 卡顿报告写入失败。"+e.Message;}catch(UnauthorizedAccessException e){summary+=" 卡顿报告访问受限。"+e.Message;}
+            catch(IOException e){CaptureHealth.WriteFailure();summary+=" 卡顿报告写入失败。"+e.Message;}catch(UnauthorizedAccessException e){CaptureHealth.WriteFailure();summary+=" 卡顿报告访问受限。"+e.Message;}
         }while(!Recorder.Shutdown.WaitOne(5000));
     }
 }

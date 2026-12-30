@@ -36,6 +36,42 @@ internal static class SymptomReport {
         if(s.Length>=19 && DateTime.TryParseExact(s.Substring(0,19),"yyyy-MM-dd HH:mm:ss",CultureInfo.InvariantCulture,DateTimeStyles.None,out t))return t;
         return DateTime.MinValue;
     }
+    static string Availability(int state){
+        return state==1?"有同期窗口":state==2?"采集不完整":"无可确认记录";
+    }
+    internal static string Coverage(string root,DateTime local,string target){
+        var at=local.ToUniversalTime();
+        long tick=at.Ticks;
+        var b=new StringBuilder("查询时刻的采样覆盖 · "+local.ToString("HH:mm:ss")).AppendLine();
+        var samples=new List<Sample>();var scenes=new List<FrameScene>();
+        try{
+            string folder=Path.Combine(root,"sessions");
+            if(Directory.Exists(folder)){
+                var key=Recorder.BootKey(at);
+                var session=Directory.GetDirectories(folder).Where(d=>{
+                    DateTime boot;string name=Path.GetFileName(d);
+                    return string.CompareOrdinal(name,key)<=0 && DateTime.TryParseExact(name,"yyyyMMddTHHmmss",
+                        CultureInfo.InvariantCulture,DateTimeStyles.None,out boot);
+                }).OrderByDescending(d=>d,StringComparer.Ordinal).FirstOrDefault();
+                if(session!=null)StutterReports.ReadWindow(at.AddSeconds(-5),at.AddSeconds(5),session,samples,scenes);
+            }
+        }catch(IOException){b.AppendLine("部分采样日志读取失败。");}
+        catch(UnauthorizedAccessException){b.AppendLine("采样日志读取权限不足。");}
+        var frame=scenes.FirstOrDefault(s=>s.from<=tick && tick<s.to);
+        var net=scenes.FirstOrDefault(s=>s.networkFrom>0 && s.networkFrom<=tick && tick<s.networkTo);
+        bool pause=net!=null || scenes.Any(s=>s.pauseFrom>0 && s.pauseFrom<=tick && tick<s.pauseUntil);
+        bool known=frame!=null && frame.gameStart>0 && !string.IsNullOrEmpty(frame.app);
+        bool matches=known && (target=="" || Name(frame.app).Equals(target,StringComparison.OrdinalIgnoreCase));
+        b.AppendLine("前台进程　"+(!known?"身份未确认":frame.app+(matches?"":"，与查询应用不同")));
+        b.AppendLine("帧探测　"+(frame!=null?(frame.state??"状态未知"):(pause?"计划内未采样":"无覆盖记录，状态未知")));
+        b.AppendLine("进程对照　"+Availability(matches?frame.processState:0)+"　分页　"+Availability(matches?frame.pagingState:0));
+        var nearest=samples.OrderBy(s=>Math.Abs(s.utc-tick)).FirstOrDefault();
+        b.AppendLine("系统　"+(nearest==null?"前后 5 秒没有采样":"最近采样 "+new DateTime(nearest.utc,DateTimeKind.Utc).ToLocalTime().ToString("HH:mm:ss.fff")));
+        var probe=Health.Load(root,NetworkMonitor.ReportName).Split('\n').Where(s=>s.Contains("  网关 ")).Select(Time)
+            .Where(d=>Math.Abs((d-local).TotalSeconds)<=5).OrderBy(d=>Math.Abs((d-local).TotalSeconds)).FirstOrDefault();
+        return b.AppendLine("网络　"+(probe==DateTime.MinValue?"前后 5 秒没有探测记录":"最近探测 "+probe.ToString("HH:mm:ss"))+
+            "　进程流量　"+Availability(net==null?0:net.trafficState)).ToString();
+    }
     static IEnumerable<Hit> Saved(string root,DateTime from,DateTime to){
         foreach(var file in ReportFiles.Reports(root)){
             string name=Path.GetFileName(file);
@@ -75,6 +111,10 @@ internal static class SymptomReport {
                     bool summary=part.Contains(GameArchive.Legacy);
                     string detail=(duration==""?"应用长帧":"最长帧间隔 "+duration)+"。"+
                         (summary?GameArchive.Legacy+"。":memory!=""?memory.Replace("｜","。"):frame);
+                    var candidates=Bottleneck.Candidates(part);
+                    if(candidates.Length>0)detail=string.Join("。",candidates)+"。"+detail;
+                    string later=Line(part,"后续内存对照　");
+                    if(later!="")detail+=" 后续内存对照　"+later;
                     if(comparison.Contains("升高，卡顿"))detail+=" "+comparison;
                     yield return new Hit{kind="游戏卡顿",app=app,at=start,key="frame:"+Name(app)+start.Ticks,
                         strength=summary?1:duration==""?2:3,detail=detail};
@@ -131,6 +171,7 @@ internal static class SymptomReport {
             }
         }
         b.AppendLine("建议　"+advice).AppendLine("时间相近只能作为关联线索。").AppendLine();
+        b.AppendLine(Coverage(root,local,target));
         b.AppendLine("匹配与同期记录 · "+ranked.Length+" 条");
         foreach(var h in ranked.Take(30))b.AppendLine((h.Matches(symptom)?"匹配　":"同期　")+h.at.ToString("HH:mm:ss.fff")+"　"+h.kind+"　"+h.app+"　"+h.detail);
         if(ranked.Length>30)b.AppendLine("仅列出排序靠前的 30 条。");
@@ -142,7 +183,7 @@ internal static class SymptomReport {
         if(symptom.Contains("卡顿") || symptom.Contains("缓慢")){
             var related=Tracking.Rounds(root).Where(r=>match(r.name) && r.at.ToLocalTime()>=from && r.at.ToLocalTime()<=to).GroupBy(r=>r.name).ToArray();
             foreach(var group in related)b.AppendLine(group.Key+"　"+Tracking.Stats(group));
-            if(related.Length==0)b.AppendLine("缺少同期前台帧窗口统计，无法排除游戏冻结。");
+            if(related.Length==0 && !ranked.Any(h=>h.detail.Contains(ProcessTraffic.Short)))b.AppendLine("缺少同期前台帧窗口统计，无法排除游戏冻结。");
         }
         return b.AppendLine().AppendLine("设备与系统事件").AppendLine(events).ToString();
     }
