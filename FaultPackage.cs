@@ -27,20 +27,39 @@ internal static class FaultPackage {
         if(model.stutter){string category;ReportBrief.Read(raw,false,out category);report.AppendLine(category);report.AppendLine("厂商服务端　未验证。");}
         foreach(Match m in Regex.Matches(raw,@"(?m)^(?:异常代码\s+|[^\r\n]{0,48}停止码\s+)(?:0x)?([a-fA-F0-9]{1,8})\b").Cast<Match>().GroupBy(m=>m.Groups[1].Value).Select(g=>g.First()))
             report.AppendLine((model.machine?"停止码":"异常代码")+"　0x"+m.Groups[1].Value);
+        if(raw.Contains(GameArchive.Legacy))report.AppendLine("本次只保留摘要，缺少独立现场。");
         if(raw.Contains("应用帧提交波动"))report.AppendLine("触发线索　应用帧提交间隔波动。");
         if(raw.Contains("网络探测波动"))report.AppendLine("触发线索　两个公网目标连续出现波动。");
         if(raw.Contains("已观察到该 GPU 的热限制标志"))report.AppendLine("已观察到 GPU 热限制。");
         if(raw.Contains("Kernel-Power 报告了临界温度关机事件"))report.AppendLine("Windows 记录到临界温度关机事件。");
         if(raw.Contains("WER 1001 #"))report.AppendLine("Windows 错误报告登记了蓝屏转储。");
         if(raw.Contains("显示驱动曾超时并恢复"))report.AppendLine("显示驱动曾超时并恢复。");
-        if(raw.Contains("WHEA"))report.AppendLine("报告中含有 WHEA 硬件事件线索。");
+        if(raw.Contains("硬件线索：存在 WHEA"))report.AppendLine("报告中含有 WHEA 硬件事件线索。");
+        if(raw.Contains("有迹象：估计中断前"))report.AppendLine("估计中断前记录到显示驱动超时恢复。");
+        foreach(Match hit in Regex.Matches(raw,@"(?m)^进程流量覆盖　覆盖 \d+/\d+ 轮。"))
+            report.AppendLine(hit.Value+"流量重叠不能确认线路满载。");
+        foreach(Match hit in Regex.Matches(raw,@"(?m)^(CPU|GPU) 最后可用温度：[^。\r\n]*?距估计中断 (\d+(?:[.,]\d+)?) 秒"))
+            report.AppendLine(hit.Groups[1].Value+" 温度距估计中断 "+hit.Groups[2].Value+" 秒。");
         if(model.spanEnd>model.marker)report.AppendLine("帧提交恢复　"+model.spanEnd.ToString(StutterReports.Clock));
         int sessions=Regex.Matches(raw,@"(?m)^卡顿记录　\d{4}-").Count;
         if(sessions>0)report.AppendLine("会话异常窗口数 "+sessions);
         const string number=@"\d+(?:[.,]\d+)?";
         foreach(Match value in Regex.Matches(raw,@"(?m)^(?:最长帧间隔 "+number+" ms|进程上行 "+number+" Mbps，进程下行 "+number+" Mbps|网卡上行 "+number+" Mbps，网卡下行 "+number+@" Mbps|最近五分钟样本数 \d+，采样间隔超过 8 秒的缺口 \d+)\r?$"))
             report.AppendLine(value.Value.TrimEnd());
+        foreach(string label in PagingEvidence.Labels)
+            if(raw.Contains(PagingEvidence.Prefix+label+"｜"))report.AppendLine(PagingEvidence.Prefix+label+"。硬缺页不能证明访问了分页文件。");
+        const string n=@"(?:\d+(?:\.\d+)?|未知)";
+        foreach(string template in new[]{
+            "内存现场　窗口 # 秒，两端最低可用 # / # MiB，最高提交率 #%，游戏硬缺页 # 次，游戏读取 # MiB/s。",
+            "分页现场　读入 # 页/s，写出 # 页/s，硬缺页读取 # 次/s，全机平均读取延迟 # ms，平均磁盘队列 #。",
+            @"内存对照　低内存伴集中读页，卡顿 \d+/\d+，流畅 \d+/\d+。(?:流畅窗口不足 3 个，暂无基线。|流畅中位数，游戏硬缺页 # 次/s，系统硬缺页读取 # 次/s。)",
+            "游戏内存　私有提交量增加 # MiB。"})
+            foreach(Match value in Regex.Matches(raw,@"(?m)^"+template.Replace("#",n)+@"\r?$"))report.AppendLine(value.Value.TrimEnd());
+        foreach(Match value in Regex.Matches(raw,@"(?m)^后台内存　[^\r\n]+ 私有提交量增加 ("+n+") MiB，达到 ("+n+@") MiB，不能据此认定内存泄漏。\r?$"))
+            report.AppendLine("匿名后台进程私有提交量增加 "+value.Groups[1].Value+" MiB，达到 "+value.Groups[2].Value+" MiB。");
         const string delay=@"(?:\d+ ms|未应答|不可测)";
+        foreach(Match value in Regex.Matches(raw,@"(?m)^网络对照　(?:短时波动|持续异常)，两个公网目标连续 \d+ 轮恶化。公网 A / B 从 \d+ / \d+ ms 变为 "+delay+" / "+delay+"，网关从 (?:无基线|"+delay+") 变为 "+delay+@"。\r?$"))
+            report.AppendLine(value.Value.TrimEnd());
         foreach(Match value in Regex.Matches(raw,@"(?m)^异常轮次　网关 "+delay+"，公网 A "+delay+"，公网 B "+delay+@"\r?$"))
             report.AppendLine(value.Value.TrimEnd());
         foreach(Match m in Regex.Matches(raw,@"(?m)^进程对照　同一游戏进程近期可比窗口：卡顿 (\d+)，平稳 (\d+)。([^\r\n]*)")){

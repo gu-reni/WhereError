@@ -17,7 +17,18 @@ internal static class IncidentDetails {
         var rows=new List<KeyValuePair<DateTime,string>>();
         foreach(var sample in samples.Where(s=>s.utc>=start.Ticks && s.utc<=end.Ticks)){
             var values=sample.metrics;
-            var row=new StringBuilder("CPU ").Append(Metrics.Temperature(values,true)).Append("　GPU ").Append(Metrics.Temperature(values,false));
+            var row=new StringBuilder();
+            foreach(bool cpu in new[]{true,false}){
+                string label=cpu?"CPU ":"　GPU ";
+                string key=Metrics.TemperatureKey(values,cpu);
+                if(key==null){row.Append(label+"暂无读数");continue;}
+                string temp=values[key].ToString("0.#")+" °C";
+                if(!key.Contains(" | ") || sample.sensorUtc==sample.utc){row.Append(label+temp);continue;}
+                if(sample.sensorUtc<=0 || sample.sensorUtc>sample.utc){row.Append(label+"采集时间未知");continue;}
+                row.Append(label+"见传感器采样");
+                if(sample.sensorUtc>=start.Ticks)
+                    rows.Add(new KeyValuePair<DateTime,string>(new DateTime(sample.sensorUtc,DateTimeKind.Utc),"传感器采样 "+label.Trim()+" "+temp));
+            }
             foreach(var p in values.Where(p=>p.Key=="CPU DPC %" || p.Key=="CPU ISR %" || p.Key=="Memory commit %" || p.Key=="CPU load %" || p.Key.EndsWith("load %") && p.Key.StartsWith("GPU") ||
                 p.Key.EndsWith("thermal limit") || p.Key.EndsWith("power W") ||
                 p.Key.EndsWith("CPU Package Power") || p.Key.EndsWith("GPU Package Power") || p.Key.EndsWith("GPU Core Load")))

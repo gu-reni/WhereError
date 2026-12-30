@@ -108,13 +108,16 @@ internal sealed partial class Dashboard {
         ToolPage(tabs,"健康检查",health,bar);
 
         var results=OutputBox();var query=Toolbar();var time=ClockPicker();
-        var symptom=Choice("游戏卡顿","突然关机或重启","软件闪退","网络异常","黑屏或蓝屏","电脑运行缓慢","USB 设备异常");
+        time.CustomFormat="yyyy-MM-dd HH:mm:ss";time.Width=206;
+        var symptom=Choice("游戏卡顿","突然关机或重启","软件闪退","软件无响应","网络异常","黑屏或蓝屏","电脑运行缓慢","USB 设备异常");
+        var target=new TextBox{Width=142,Margin=new Padding(0,5,10,4),AccessibleName="可选应用进程名"};
         query.Controls.Add(symptom);query.Controls.Add(time);
+        query.Controls.Add(new Label{Text="进程名（选填）",AutoSize=true,Margin=new Padding(0,8,0,4)});query.Controls.Add(target);
         query.Controls.Add(Command("分析前后 10 分钟",()=>{
-            string what=symptom.Text;var when=time.Value;
-            Compute(results,()=>Tracking.Diagnose(what,when,Recorder.DefaultRoot));
+            string what=symptom.Text,app=target.Text;var when=time.Value;
+            Compute(results,()=>Tracking.Diagnose(what,when,Recorder.DefaultRoot,app));
         },true));
-        results.Text="选择遇到的问题和发生时间，查看同期故障报告、驱动变化和系统事件。";
+        results.Text="选择症状和发生时间。可输入进程名（如 TslGame.exe），留空查看所有应用。闪退分析会对比此前 30 天内保存的记录。";
         ToolPage(tabs,"按症状诊断",results,query);
 
         var timeline=OutputBox();var timeBar=Toolbar();var days=Choice("最近 24 小时","最近 7 天","最近 30 天");

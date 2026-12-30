@@ -35,6 +35,9 @@ internal sealed class SensorService : ServiceBase {
     protected override void OnShutdown(){OnStop();}
 
     void MeasureTraffic(){
+        using(var probe=new PagingProbe())MeasureTraffic(probe);
+    }
+    void MeasureTraffic(PagingProbe probe){
         int pause;
         do{
             bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
@@ -45,7 +48,7 @@ internal sealed class SensorService : ServiceBase {
                 long now=DateTime.UtcNow.Ticks;
                 window=new TrafficWindow{start=now,end=now,status="进程流量统计暂不可用。"+e.Message};
             }
-            if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window);}catch(Exception e){Trace.WriteLine("帧采样暂不可用。"+e.Message);}
+            if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window,probe);}catch(Exception e){Trace.WriteLine("帧采样暂不可用。"+e.Message);}
             if(window.scene!=null){
                 if(window.scene.to==0)window.scene.to=DateTime.UtcNow.Ticks;
                 window.scene.pauseFrom=DateTime.UtcNow.Ticks;

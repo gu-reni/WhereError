@@ -20,6 +20,62 @@ internal sealed class NetRound {
     internal int gateway=-2,first=-2,second=-2;
     internal long errors,drops;
     internal double up=-1,down=-1;
+    internal ProbeBurst burst;
+}
+// The live view and saved report use the same bounded, same-route probe window.
+internal sealed class ProbeBurst {
+    internal int first,second,gateway,count;
+    internal static bool Absolute(NetRound r){
+        return (r.first==-1 || r.first>=180) && (r.second==-1 || r.second>=180);
+    }
+    internal static bool Slow(int value,int baseline){
+        return value==-1 || value>=Math.Max(100,baseline*2+40);
+    }
+    static int Median(int[] values,int length){
+        if(length==0)return -1;
+        Array.Sort(values,0,length);
+        return values[(length-1)/2];
+    }
+    internal static ProbeBurst Find(NetRound[] rows){
+        int n=rows.Length;
+        if(n<6)return null;
+        for(int i=n-2;i<n;i++){
+            var r=rows[i];
+            if(!r.comparable || !Slow(r.first,0) || !Slow(r.second,0))return null;
+        }
+        // Carry only the baseline and count when a sustained spike outlives the 12-row buffer.
+        var previous=rows[n-2];var last=rows[n-1];var prior=previous.burst;
+        if(prior!=null && previous.path==last.path && last.at>=previous.at && last.at-previous.at<=TimeSpan.FromSeconds(20) &&
+           Slow(last.first,prior.first) && Slow(last.second,prior.second))
+            return new ProbeBurst{first=prior.first,second=prior.second,gateway=prior.gateway,count=prior.count+1};
+        int start=n-1;
+        while(start>0 && rows[start-1].path==rows[start].path && rows[start-1].comparable &&
+              rows[start].at-rows[start-1].at<=TimeSpan.FromSeconds(20) && rows[start].at>=rows[start-1].at)start--;
+        if(n-start<6)return null;
+        var a=new int[n];var b=new int[n];var g=new int[n];
+        int valid=0,gw=0;
+        for(int i=start;i<n-2;i++){
+            var r=rows[i];
+            if(r.first<0 || r.second<0)continue;
+            a[valid]=r.first;b[valid++]=r.second;
+            if(r.gateway>=0)g[gw++]=r.gateway;
+            if(valid<4)continue;
+            int x=Median(a,valid),y=Median(b,valid);
+            int j=i+1;
+            while(j<n && Slow(rows[j].first,x) && Slow(rows[j].second,y))j++;
+            if(j==n)return new ProbeBurst{first=x,second=y,gateway=gw>=2?Median(g,gw):-1,count=n-i-1};
+        }
+        return null;
+    }
+    internal bool GatewayRise(NetRound r){
+        return gateway>=0 && r.gateway>=Math.Max(30,gateway*2+20);
+    }
+    internal string Summary(NetRound last){
+        string gw=gateway<0?"无基线":NetworkMonitor.Delay(gateway);
+        return (count<4?"短时波动":"持续异常")+"，两个公网目标连续 "+count+" 轮恶化。公网 A / B 从 "+
+            first+" / "+second+" ms 变为 "+NetworkMonitor.Delay(last.first)+" / "+NetworkMonitor.Delay(last.second)+
+            "，网关从 "+gw+" 变为 "+NetworkMonitor.Delay(last.gateway)+"。";
+    }
 }
 internal sealed class NetworkMonitor {
     internal const string ReportName="网络诊断报告.txt";
@@ -32,7 +88,7 @@ internal sealed class NetworkMonitor {
     readonly Queue<NetRound> recent=new Queue<NetRound>();
     readonly Queue<KeyValuePair<DateTime,string>> history=new Queue<KeyValuePair<DateTime,string>>();
     DateTime lastWrite;
-    string lastDiagnosis;
+    string lastDiagnosis,lastContention;
     long lastRankedWindow;
     string previousPath;
     Guid lastAdapter;
@@ -137,17 +193,28 @@ internal sealed class NetworkMonitor {
     static bool Bad(int[] values,int threshold){
         return values.Length>=4 && values.Count(v=>v==-1 || v>=threshold)*2>=values.Length && !values.Contains(Unavailable);
     }
-    internal static string Diagnose(NetRound[] samples){
+    internal static string Diagnose(NetRound[] samples){return Diagnose(samples,ProbeBurst.Find(samples));}
+    static string Diagnose(NetRound[] samples,ProbeBurst spike,TrafficWindow traffic=null){
         if(samples.Length==0)return "等待网络采样。";
         var last=samples.Last();
         if(!last.hasRoute || !string.IsNullOrEmpty(last.note))return "本机连接或路由异常。"+last.note+" "+(last.reset??"请先检查 Wi-Fi、网线、VPN 和网卡状态。");
+        if(spike!=null)return spike.Summary(last)+ReportBrief.Network(samples,traffic,spike).Split('｜').Last();
         if(last.reset!=null)return last.reset+" 请对照卡顿时间，排查本机网卡、驱动和电源管理。";
         if(samples.Any(s=>s.errors>0 || s.drops>0))return "本机网卡报告新增错误或丢弃。优先检查驱动、链路质量及本机队列拥堵。";
         if(samples.Length<4)return "正在建立网络基线。";
         if(!last.comparable)return "两个公网目标未走同一条可用路由，暂不能分段定位。";
         var gw=samples.Select(s=>s.gateway).ToArray();var a=samples.Select(s=>s.first).ToArray();var b=samples.Select(s=>s.second).ToArray();
+        if(a.All(v=>v==Unavailable) || b.All(v=>v==Unavailable))return "公网对照不可用，无法分段定位。";
         bool badA=Bad(a,180),badB=Bad(b,180),badGW=Bad(gw,60);
         bool gwOk=gw.All(v=>v>=0 && v<60);
+        if(gw.Length>=6 && gw[gw.Length-2]>=30 && gw.Last()>=30){
+            var before=gw.Take(gw.Length-2).Where(v=>v>=0).OrderBy(v=>v).ToArray();
+            if(before.Length>=4){
+                int baseline=before[(before.Length-1)/2];
+                if(Math.Min(gw[gw.Length-2],gw.Last())>=baseline*2+20)
+                    return "网关应答从 "+baseline+" ms 升至 "+gw.Last()+" ms。缺少同期双目标对照，无法确认具体设备故障。";
+            }
+        }
         if(badA && badB){
             if(!a.Concat(b).Any(v=>v>=0))return "两个公网目标均未应答。外网不可达和 ICMP 被限制都可能出现此现象。";
             if(badGW && gw.Any(v=>v>=0))return "到网关和公网均有持续异常。优先排查电脑到路由器之间的 Wi-Fi、网线和路由器负载。使用 VPN 时，下一跳可能是虚拟网关。";
@@ -186,30 +253,58 @@ internal sealed class NetworkMonitor {
         return b.ToString().TrimEnd();
     }
     internal static string Competition(TrafficWindow w,NetRound[] rounds){
-        var p=CompetingProcess(w,rounds);
+        return Competition(w,rounds,ProbeBurst.Find(rounds));
+    }
+    static string Competition(TrafficWindow w,NetRound[] rounds,ProbeBurst spike){
+        var p=CompetingProcess(w,rounds,spike);
         return p==null?"":"公网波动时 "+p.name+" 同期有较大流量（上行 "+Rate(p.up)+"，下行 "+Rate(p.down)+"）。可暂停该应用复测，确认是否存在带宽争用。";
     }
-    internal static TrafficRate CompetingProcess(TrafficWindow w,NetRound[] rounds){
+    internal static TrafficRate CompetingProcess(TrafficWindow w,NetRound[] rounds,ProbeBurst spike){
         if(w==null || w.top==null || w.top.Length==0 || w.status!=null || rounds.Length==0 ||
             Math.Abs(rounds.Last().at.Ticks-w.end)>TimeSpan.TicksPerSecond*45)return null;
-        var overlap=rounds.Where(r=>r.hasRoute && r.comparable && r.at.Ticks>=w.start && r.at.Ticks<=w.end &&
-            (r.first==-1 || r.first>=180) && (r.second==-1 || r.second>=180)).ToArray();
-        foreach(var p in w.top){
-            if(overlap.Any(r=>Substantial(p.up,r.up) || Substantial(p.down,r.down)))
-                return p;
+        int first=spike==null?rounds.Length-2:Math.Max(0,rounds.Length-spike.count);
+        if(first<0)return null;
+        for(int i=first;i<rounds.Length;i++){
+            var r=rounds[i];
+            if(!r.hasRoute || !r.comparable || r.path!=rounds[first].path)return null;
+            if(spike==null && !ProbeBurst.Absolute(r))return null;
         }
+        if(spike==null && !rounds.Any(r=>r.first>=0 || r.second>=0))return null;
+        foreach(var p in w.top)
+            for(int i=first;i<rounds.Length;i++){
+                var r=rounds[i];
+                if(Covers(w,r) && (Substantial(p.up,r.up) || Substantial(p.down,r.down)))return p;
+            }
         return null;
     }
+    internal static bool Covers(TrafficWindow w,NetRound r){
+        return w!=null && w.status==null && w.top!=null && w.start<w.end && r.at.Ticks>=w.start && r.at.Ticks<=w.end && r.hasRoute && r.comparable;
+    }
     // Byte rates use different, overlapping measurement windows and can differ.
-    static bool Substantial(double processRate,double adapterRate){
+    internal static bool Substantial(double processRate,double adapterRate){
         return processRate>=125000 && adapterRate>=processRate*0.5 && processRate>=adapterRate*0.25;
     }
-    void Update(NetRound n,TrafficWindow traffic){
+    NetRound[] lastSpike;
+    internal void Update(NetRound n,TrafficWindow traffic){
         bool changed=recent.Count>0 && (recent.Last().path!=n.path || n.at-recent.Last().at>TimeSpan.FromSeconds(20));
         if(changed)recent.Clear();
         recent.Enqueue(n);while(recent.Count>12)recent.Dequeue();
-        var rounds=recent.ToArray();string diagnosis=Diagnose(rounds);
-        string contention=Competition(traffic,rounds);
+        var rounds=recent.ToArray();
+        var spike=n.burst=ProbeBurst.Find(rounds);
+        if(changed || (lastSpike!=null && n.at-lastSpike.Last().at>TimeSpan.FromMinutes(1)))lastSpike=null;
+        if(spike!=null)lastSpike=rounds;
+        string diagnosis=Diagnose(rounds,spike,traffic);
+        string contention=spike==null?Competition(traffic,rounds,null):"";
+        if(spike==null && lastSpike!=null){
+            var previous=lastSpike.Last();
+            string when=RunReports.Stamp(previous.at);
+            if(n.hasRoute && n.comparable && string.IsNullOrEmpty(n.note) && n.first>=0 && n.second>=0 && !ProbeBurst.Slow(n.first,previous.burst.first) && !ProbeBurst.Slow(n.second,previous.burst.second))
+                diagnosis="当前两个公网目标已回落。上次波动 "+when+"。"+(n.errors>0 || n.drops>0 || n.reset!=null?diagnosis:"");
+            if(contention==""){
+                string late=Competition(traffic,lastSpike,previous.burst);
+                if(late!="")contention=when+"  "+late;
+            }
+        }
         string line=RunReports.Stamp(n.at)+"  "+(changed?"路由或采样窗口变化。":"")+diagnosis;
         string ranked="";
         if(traffic!=null && traffic.end!=lastRankedWindow && Math.Abs(n.at.Ticks-traffic.end)<=60*TimeSpan.TicksPerSecond){
@@ -222,7 +317,7 @@ internal sealed class NetworkMonitor {
             (changed?"  路由或采样窗口变化。":"")+(diagnosis!=lastDiagnosis?"  "+diagnosis:"")+(contention==""?"":"  "+contention)+ranked));
         while(history.Count>180 || n.at-history.Peek().Key>TimeSpan.FromMinutes(15))history.Dequeue();
         summary=line+"\r\n"+(contention==""?"":contention+"\r\n")+"接口 "+(n.adapter??"不可用")+"  上行 "+Rate(n.up)+"  下行 "+Rate(n.down)+"\r\n近期进程流量\r\n"+Processes(traffic,DateTime.UtcNow);
-        if(!changed && diagnosis==lastDiagnosis && n.at>=lastWrite && n.at-lastWrite<TimeSpan.FromSeconds(15))return;
+        if(!changed && (diagnosis==lastDiagnosis || (spike!=null && spike.count>2)) && contention==lastContention && n.at>=lastWrite && n.at-lastWrite<TimeSpan.FromSeconds(15))return;
         var text=new StringBuilder().AppendLine("WhereError · 网络诊断报告").AppendLine(summary)
             .AppendLine().AppendLine("近期分段探测（最多 12 轮）").AppendLine("默认下一跳  "+Stats(rounds.Select(r=>r.gateway)))
             .AppendLine("公网 A · 阿里公共 DNS  "+Stats(rounds.Select(r=>r.first))).AppendLine("公网 B · DNSPod 公共 DNS  "+Stats(rounds.Select(r=>r.second)))
@@ -231,13 +326,13 @@ internal sealed class NetworkMonitor {
         foreach(var row in history.Reverse())text.AppendLine(row.Value);
         text.AppendLine().AppendLine("公网结果来自 ICMP 回显。进程速率按 Windows 网络事件估算，包含各接口及本机通信；采样窗口之间的短暂占用可能漏记。");
         RunReports.Write(Path.Combine(root,ReportName),text.ToString());
-        lastWrite=n.at;lastDiagnosis=diagnosis;
+        lastWrite=n.at;lastDiagnosis=diagnosis;lastContention=contention;
     }
     void Loop(){
         do{
             try{Update(Sample(),Hardware.LastTraffic);}
             catch(Exception e){
-                recent.Clear();previousPath=null;lastDiagnosis=null;summary="网络诊断暂不可用："+e.Message;
+                recent.Clear();lastSpike=null;previousPath=null;lastDiagnosis=null;summary="网络诊断暂不可用："+e.Message;
                 try{RunReports.Write(Path.Combine(root,ReportName),"WhereError · 网络诊断报告\r\n"+RunReports.Stamp(DateTime.UtcNow)+"  "+summary);}catch(IOException){}catch(UnauthorizedAccessException){}
             }
             try{stutters.Observe(DateTime.UtcNow,recent.ToArray(),Hardware.LastTraffic);}

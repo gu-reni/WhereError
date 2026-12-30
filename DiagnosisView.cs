@@ -60,12 +60,13 @@ internal sealed class DiagnosisView : Panel {
     }
     internal void Bind(string path,string text){
         file=path;content=text;
-        copy.Text=FaultChart.Daily(path)?"复制本次记录":"复制完整报告";
+        copy.Text=FaultChart.Daily(path) || GameArchive.IsGame(path)?"复制本次记录":"复制完整报告";
         copy.Enabled=pack.Enabled=!string.IsNullOrEmpty(text);
         string kind;
         var lines=ReportBrief.Read(text,false,out kind).Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
         title.Text=kind.Replace("本次归因　","");
         category.Text=title.Text.Contains(" ＋ ")?"多项线索":title.Text.StartsWith("软件")?"应用长帧":
+            title.Text.StartsWith(PagingEvidence.Pressure)?"内存压力":title.Text.StartsWith(PagingEvidence.Storage)?"存储等待":
             title.Text.StartsWith("进程")?"进程争用":title.Text.StartsWith("本机原因")?"本机接口":title.Text=="原因未定"?"证据不足":"网络波动";
         int divider=Array.IndexOf(lines,"现场证据");
         var findings=lines.Skip(1).TakeWhile(l=>l!="现场证据" && !l.StartsWith("厂商服务端")).ToArray();
@@ -119,10 +120,10 @@ internal sealed partial class Dashboard {
         var reports=Choice();reports.Width=300;reports.DropDownWidth=500;reports.AccessibleName="卡顿报告";
         var incidentsBox=Choice();incidentsBox.Width=200;incidentsBox.DropDownWidth=460;incidentsBox.AccessibleName="本次记录";
         var empty=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter};
-        string[] files=new string[0],sections=new string[0];
+        string[] files=new string[0];ReportEpisodes sections=new ReportEpisodes("","");
         string active=null;
         DateTime stamp=DateTime.MinValue;
-        var details=Command("打开完整报告",()=>{if(active!=null)ReadReport(active,false,incidentsBox.SelectedIndex);});
+        var details=Command("打开完整报告",()=>{if(active!=null)ReadReport(active,false,incidentsBox.SelectedIndex,GameArchive.IsGame(active)?incidentsBox.Text:null);});
         bar.Controls.AddRange(new Control[]{reports,incidentsBox,details});
         page.Controls.Add(viewer);page.Controls.Add(empty);page.Controls.Add(bar);
         bool changing=false;
@@ -135,20 +136,20 @@ internal sealed partial class Dashboard {
             string path=i<0?null:files[i];
             try{
                 var updated=path==null?DateTime.MinValue:File.GetLastWriteTimeUtc(path);
-                if(active==path && stamp==updated && sections.Length>0)return;
-                string previous=active==path && incidentsBox.SelectedIndex>0?incidentsBox.Text:null;
+                if(active==path && stamp==updated && sections.Count>0)return;
+                string previous=active==path && (incidentsBox.SelectedIndex>0 || GameArchive.IsGame(path))?incidentsBox.Text:null;
                 active=path;stamp=updated;
                 string raw=path==null?"":RunReports.Read(path);
-                sections=raw.Length==0?new string[0]:FaultChart.Daily(path)?RunReports.Sections(raw):new[]{raw};
-                viewer.Visible=details.Enabled=sections.Length>0;empty.Visible=sections.Length==0;
+                sections=new ReportEpisodes(path??"",raw);
+                viewer.Visible=details.Enabled=sections.Count>0;empty.Visible=sections.Count==0;
                 empty.Text="暂无卡顿记录。检测到异常后可在这里查看诊断和曲线。";
                 incidentsBox.Items.Clear();
-                incidentsBox.Items.AddRange(sections.Select(s=>s.Split('\n')[0].Trim()).ToArray());
-                incidentsBox.Visible=sections.Length>1;
-                if(sections.Length>0)incidentsBox.SelectedIndex=previous==null?0:Math.Max(0,incidentsBox.Items.IndexOf(previous));
+                incidentsBox.Items.AddRange(sections.labels);
+                incidentsBox.Visible=sections.Count>1;
+                if(sections.Count>0)incidentsBox.SelectedIndex=previous==null?0:Math.Max(0,incidentsBox.Items.IndexOf(previous));
             }catch(Exception ex){
                 if(!(ex is IOException || ex is UnauthorizedAccessException))throw;
-                sections=new string[0];empty.Visible=true;viewer.Visible=details.Enabled=false;empty.Text=ex.Message;
+                sections=new ReportEpisodes("","");empty.Visible=true;viewer.Visible=details.Enabled=false;empty.Text=ex.Message;
             }
         };
         reports.SelectedIndexChanged+=(o,e)=>load();
@@ -158,7 +159,7 @@ internal sealed partial class Dashboard {
             var captions=paths.Select(FaultChart.ArchiveCaption).ToArray();
             if(!paths.SequenceEqual(files) || !reports.Items.Cast<string>().SequenceEqual(captions)){
                 changing=true;
-                int keep=reports.SelectedIndex>0?Array.IndexOf(paths,active):0;
+                int keep=reports.SelectedIndex>0 || incidentsBox.SelectedIndex>0?Array.IndexOf(paths,active):0;
                 files=paths;reports.Items.Clear();reports.Items.AddRange(captions);
                 if(paths.Length>0)reports.SelectedIndex=Math.Max(0,keep);
                 changing=false;

@@ -22,6 +22,10 @@ internal static class Metrics {
         return (value.ToString("0.##")+" "+Unit(key)).TrimEnd();
     }
     internal static double TemperatureValue(IDictionary<string,double> values,bool cpu){
+        var key=TemperatureKey(values,cpu);
+        return key==null?double.NaN:values[key];
+    }
+    internal static string TemperatureKey(IDictionary<string,double> values,bool cpu){
         var matches=values.Where(p=>{
             string k=p.Key.ToLowerInvariant();
             return (k.EndsWith(" temperature")||k.EndsWith("temperature c")) && (k.Contains(cpu?"cpu":"gpu")) && !k.Contains("distance") && !k.Contains("limit");
@@ -31,7 +35,7 @@ internal static class Metrics {
             if(!cpu && (k.Contains("gpu core")||k.EndsWith("temperature c")))return 0;
             return k.Contains("hot spot")||k.Contains("memory")?2:1;
         }).ThenBy(p=>p.Key).ToList();
-        return matches.Count==0?double.NaN:matches[0].Value;
+        return matches.Count==0?null:matches[0].Key;
     }
     internal static string Temperature(IDictionary<string,double> values,bool cpu){
         var value=TemperatureValue(values,cpu);

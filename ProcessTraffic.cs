@@ -22,6 +22,7 @@ public sealed class FrameScene {
 public sealed class TrafficWindow {
     public FrameScene scene {get;set;}
     public string comparison {get;set;}
+    public string paging {get;set;}
     public long frameEndUtc {get;set;}
     public long frameProcessStart {get;set;}
     public int framePid {get;set;}
@@ -142,13 +143,15 @@ internal static class ProcessTraffic {
             }
         }}catch(InvalidOperationException){}catch(ArgumentException){}catch(Win32Exception){}
     }
-    internal static void MeasureFrames(WaitHandle stop,TrafficWindow result){
+    internal static void MeasureFrames(WaitHandle stop,TrafficWindow result,PagingProbe probe){
         var scene=result.scene=new FrameScene{from=DateTime.UtcNow.Ticks,state="采集失败"};
         int console=unchecked((int)WTSGetActiveConsoleSessionId());
         var initial=console>=0?ForegroundTracker.Read(console):null;
         scene.networkFrom=result.start;scene.networkTo=result.end;
         ConfirmApp(scene,console,initial);
-        var initialCounts=initial!=null && initial.Item1>0?ProcessComparison.Snapshot():null;
+        bool haveFocus=initial!=null && initial.Item1>0;
+        if(haveFocus)probe.Begin();
+        var initialCounts=haveFocus?ProcessComparison.Snapshot():null;
         var counterClock=Stopwatch.StartNew();
         bool capped=false;
         var dxgi=new Guid("ca11c036-0102-4a2d-a6ad-f03cfed5d3c9");
@@ -169,6 +172,7 @@ internal static class ProcessTraffic {
         Trace(stop,"WhereError.FrameRates",dxgi,2,4000,receive,window);
         scene.from=window.start;scene.to=window.end;
         var finalCounts=initialCounts!=null?ProcessComparison.Snapshot():null;counterClock.Stop();
+        var paging=haveFocus?probe.End():null;
         var finalFocus=console>=0?ForegroundTracker.Read(console):null;
         ConfirmApp(scene,console,finalFocus);
         if(window.status!=null || capped){scene.state="采集丢失";return;}
@@ -203,11 +207,13 @@ internal static class ProcessTraffic {
                 }
                 if(paired && (normal || evidence!=null))scene.gameStart=proc.StartTime.ToUniversalTime().Ticks;
                 if(normal || evidence!=null){
-                    var w=paired?ProcessComparison.Delta(initialCounts,finalCounts,counterClock.Elapsed.TotalSeconds,proc.Id):null;
+                    var w=paired?ProcessComparison.Delta(initialCounts,finalCounts,counterClock.Elapsed.TotalSeconds,proc.Id,paging):null;
                     if(w!=null){w.pid=proc.Id;w.game=proc.StartTime.ToUniversalTime().Ticks;w.at=window.end;w.slow=evidence!=null;}
                     if(normal){control=w;if(!uncertain)scene.state="已采样，未发现帧异常";continue;}
                     scene.state="已采样，发现帧异常";
+                    result.paging=PagingEvidence.Absent;
                     result.comparison=w==null?"本窗口缺少可比的前台进程计数。":comparison.Observe(w);
+                    if(w!=null)result.paging=comparison.PagingReport(w);
                 }
                 if(evidence==null)continue;
                 result.frameUtc=DateTime.FromFileTimeUtc(begin).Ticks;

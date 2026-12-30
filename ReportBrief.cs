@@ -23,20 +23,26 @@ internal static class ReportBrief {
         return Unknown;
     }
     internal static string Network(NetRound[] rounds,TrafficWindow traffic){
+        return Network(rounds,traffic,ProbeBurst.Find(rounds));
+    }
+    internal static string Network(NetRound[] rounds,TrafficWindow traffic,ProbeBurst spike){
         var last=rounds.Skip(Math.Max(0,rounds.Length-2)).ToArray();
-        if(last.Length<2 || last.Any(x=>!x.comparable))return Unknown+"｜归因未定。有效的同路由对照样本不足。";
+        if(last.Length<2 || last[0].path!=last[1].path || last.Any(x=>!x.comparable))return Unknown+"｜归因未定。有效的同路由对照样本不足。";
+        if(spike==null && (!last.All(ProbeBurst.Absolute) || !rounds.Any(r=>r.first>=0 || r.second>=0)))
+            return Unknown+"｜缺少两个公网目标同步恶化的证据。";
         var reset=last.Select(x=>x.reset).LastOrDefault(x=>x!=null);
         if(reset!=null)return Local+"｜本机网卡曾重置，属于本地连接异常线索。"+reset+" 重置与本次卡顿的因果关系尚未证实。";
         long errors=last.Sum(x=>x.errors),drops=last.Sum(x=>x.drops);
-        var process=NetworkMonitor.CompetingProcess(traffic,last);
+        var process=NetworkMonitor.CompetingProcess(traffic,rounds,spike);
         if(errors>0 || drops>0)return Local+"｜本机网卡收发异常。波动期间错误计数增加 "+errors+"，丢弃计数增加 "+drops+"。证据定位到本机接口或相连链路。"+
             (process==null?"":" 同期 "+process.name+" 也占用了较多带宽。");
+        string link=spike!=null && last.All(spike.GatewayRise)?"到网关的延迟也同步升高。":"";
         if(process!=null)return Process+"｜疑似软件带宽争用："+process.name+"。公网波动时，该进程与活动网卡同方向出现较大流量，上行 "+
-            (process.up*8/1000000).ToString("0.##")+" Mbps，下行 "+(process.down*8/1000000).ToString("0.##")+" Mbps。流量重叠支持这一判断，尚不能证实该进程占满线路。";
-        if(last.All(x=>x.gateway>=0 && x.gateway<60))return Upstream+"｜网络波动发生在公网方向。两个公网目标连续两轮恶化，同期网关仍快速应答。范围落在路由器外网出口或上游线路，现有证据无法区分两者。";
-        var baseline=rounds.Take(rounds.Length-last.Length).Where(x=>x.gateway>=0).Select(x=>x.gateway).OrderBy(x=>x).ToArray();
-        if(baseline.Length>=2 && last.All(x=>x.gateway>=Math.Max(60,baseline[(baseline.Length-1)/2]*2+20)))
-            return Gateway+"｜本地链路延迟升高。到网关和公网的延迟同步升高，波动在电脑到网关这一段已经出现。现有记录无法进一步区分无线干扰、有线链路或路由器本身。";
+            (process.up*8/1000000).ToString("0.##")+" Mbps，下行 "+(process.down*8/1000000).ToString("0.##")+" Mbps。"+link+"流量重叠支持这一判断，尚不能证实该进程占满线路。可暂停该进程的传输，观察两个公网目标的延迟是否一起回落。";
+        if(spike!=null && last.All(spike.GatewayRise))
+            return Gateway+"｜本地链路延迟升高。网关从 "+spike.gateway+" ms 升至 "+last.Last().gateway+" ms，公网也同时变慢。无法区分无线干扰、网线或路由器负载。";
+        if(last.All(x=>x.gateway>=0 && x.gateway<60 && (spike==null || !spike.GatewayRise(x))))
+            return Upstream+"｜网络波动发生在公网方向。两个公网目标同时恶化，同期网关仍快速应答。范围落在路由器外网出口或上游线路，现有证据无法区分两者。";
         return Unknown+"｜已确认公网探测波动，具体环节未定。网关对照不足以区分本机到网关的连接与外网线路。";
     }
     static string Historical(string saved,string probe){
@@ -54,13 +60,31 @@ internal static class ReportBrief {
     }
     internal static string Read(string text,bool live,out string category){
         category="";
+        if(!live && text.Contains(RunReports.Divider))text=RunReports.Sections(text)[0];
+        if(!live && text.Contains(GameArchive.Legacy)){
+            category="本次归因　原因未定";
+            return category+"\r\n\r\n本次只保留摘要。旧版没有保存这次卡顿的独立现场，无法判断诱因。\r\n\r\n现场证据\r\n"+GameArchive.Key(text);
+        }
         var types=new System.Collections.Generic.List<string>();
         var lines=text.Split('\n').Select(l=>l.Trim()).Where(l=>l.Length>0).ToArray();
         if(live)return "当前网络判断\r\n\r\n"+string.Join("\r\n\r\n",lines.Skip(1).TakeWhile(l=>!l.StartsWith("近期进程流量") && !l.StartsWith("近期分段探测")).Take(4));
         var conclusions=new System.Collections.Generic.List<string>();
         var evidence=new System.Collections.Generic.List<string>();
+        string memory=null;
         foreach(var line in lines){
-            if(line.StartsWith("进程流量覆盖　"))evidence.Insert(0,line);
+            if(line.StartsWith(PagingEvidence.Prefix)){
+                string finding=line.Substring(PagingEvidence.Prefix.Length);
+                string label=PagingEvidence.Labels.FirstOrDefault(l=>finding.StartsWith(l+"｜",StringComparison.Ordinal));
+                if(label!=null){
+                    memory=label;
+                    if(label==PagingEvidence.Pressure || label==PagingEvidence.Storage || label==PagingEvidence.Low)
+                        conclusions.Insert(0,finding.Replace("｜","。"));
+                    else evidence.Insert(0,finding.Replace("｜","。"));
+                }
+            }
+            if(line.StartsWith("内存现场　") || line.StartsWith("分页现场　") || line.StartsWith("内存对照　") ||
+               line.StartsWith("后台内存　") || line.StartsWith("游戏内存　"))evidence.Add(line);
+            if(line.StartsWith("进程流量覆盖　") || line.StartsWith("网络对照　"))evidence.Insert(0,line);
             if(line.Contains("网络探测波动　两个公网目标"))evidence.Add(line);
             if(line.StartsWith("本次判断　")){
                 string finding=Historical(line.Substring("本次判断　".Length),null);
@@ -82,10 +106,14 @@ internal static class ReportBrief {
                 types.Insert(0,NetworkType(ref finding));conclusions.Insert(0,finding);
             }
         }
+        if(memory==PagingEvidence.Pressure || memory==PagingEvidence.Storage){
+            types.Remove(Software);types.Insert(0,memory);
+        }
         if(conclusions.Count==0)conclusions.Add("原因未定。报告没有保存足以归因的触发证据。");
         category="本次归因　"+(types.Count==0?Unknown:string.Join(" ＋ ",types.Distinct()));
         var compare=lines.LastOrDefault(l=>l.StartsWith("进程对照　"));
-        return category+"\r\n\r\n"+(compare==null?"":compare+"\r\n\r\n")+string.Join("\r\n\r\n",conclusions.Distinct())+
-            (evidence.Count==0?"":"\r\n\r\n现场证据\r\n\r\n"+string.Join("\r\n",evidence.Distinct().Take(3)))+"\r\n\r\n厂商服务端　未验证，本次记录没有游戏服务器端遥测。";
+        if(memory!=null && compare!=null)evidence.Add(compare);
+        return category+"\r\n\r\n"+(compare==null || memory!=null?"":compare+"\r\n\r\n")+string.Join("\r\n\r\n",conclusions.Distinct())+
+            (evidence.Count==0?"":"\r\n\r\n现场证据\r\n\r\n"+string.Join("\r\n",evidence.Distinct().Take(memory==null?3:10)))+"\r\n\r\n厂商服务端　未验证，本次记录没有游戏服务器端遥测。";
     }
 }

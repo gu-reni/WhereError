@@ -13,6 +13,14 @@ internal static class Hardware {
         public ulong total,free,page,pageFree,virt,virtFree,ext;
     }
     [DllImport("kernel32")] static extern bool GlobalMemoryStatusEx(ref Memory m);
+    internal static void MemoryPoint(PagingEvidence point){
+        Memory m=new Memory();m.size=(uint)Marshal.SizeOf(m);
+        if(!GlobalMemoryStatusEx(ref m))return;
+        point.total=m.total/1048576.0;
+        double free=m.free/1048576.0;
+        point.available=point.available<0?free:Math.Min(point.available,free);
+        if(m.page>0 && m.pageFree<=m.page)point.commit=Math.Max(point.commit,100.0*(m.page-m.pageFree)/m.page);
+    }
     static long oldIdle,oldTotal;
     [StructLayout(LayoutKind.Sequential)]
     struct ProcessorTimes {public long idle,kernel,user,dpc,interrupt; public uint count,padding;}

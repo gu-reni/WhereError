@@ -37,6 +37,22 @@ internal static class FaultChart {
         return File.GetLastWriteTime(path);
     }
     internal static string ArchiveCaption(string path){
+        if(Path.GetFileName(path).Contains("_整机诊断报告_")){
+            string fallback=Caption(path).Split('　')[0]+"　整机异常中断（启动时发现）";
+            try{
+                using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                using(var reader=new StreamReader(stream)){
+                    for(int i=0;i<60;i++){
+                        string line=reader.ReadLine();
+                        if(line==null || line.StartsWith("故障时间线") || line.StartsWith("近期异常重启对比") || line.StartsWith("—— 上次运行报告快照"))break;
+                        DateTime at;
+                        if(ReadTime(line,"Windows 6008 估计中断于 ",out at))return at.ToString(Format)+"　整机异常中断（估计）";
+                        if(ReadTime(line,"最后有效采样 ",out at))fallback=at.ToString(Format)+"　整机异常中断（末次采样）";
+                    }
+                }
+            }catch(FileNotFoundException){}
+            return fallback;
+        }
         if(Daily(path)){
             string summary=ReportFiles.Summary(path)??"";
             DateTime at;
@@ -71,19 +87,7 @@ internal static class FaultChart {
             if(Daily(path))time=Occurred(path);
             if(time<best)continue;
             string label=name.Contains("_游戏会话_")?time.ToString(Format)+"　游戏会话卡顿":ArchiveCaption(path);
-            if(name.Contains("_整机诊断报告_")){
-                try{
-                    using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
-                    using(var reader=new StreamReader(f)){
-                        for(int i=0;i<60;i++){
-                            string line=reader.ReadLine();if(line==null || line.StartsWith("故障时间线"))break;
-                            DateTime at;
-                            if(ReadTime(line,"最后有效采样 ",out at)){time=at;label=at.ToString(Format)+"　整机异常中断（末次采样）";}
-                            if(ReadTime(line,"Windows 6008 估计中断于 ",out at)){time=at;label=at.ToString(Format)+"　整机异常中断（估计）";break;}
-                        }
-                    }
-                }catch(FileNotFoundException){continue;}
-            }
+            if(name.Contains("_整机诊断报告_") && !ReadTime(label,"",out time))continue;
             if(time>=best){best=time;selected=path;caption=label;}
         }
         return selected;
@@ -105,7 +109,7 @@ internal static class FaultChart {
             if(line.StartsWith("—— 上次运行报告快照") || line.StartsWith("—— 早前记录"))break;
             if(Daily(path) && !model.stutter && ReadTime(line,"",out stamp) && (line.Contains("  软件崩溃  ") || line.Contains("  软件无响应  ")))model.marker=stamp;
             if(line.StartsWith("近期异常重启对比"))break;
-            if(model.machine && ReadTime(line,"最后有效采样 ",out stamp)){model.marker=stamp;model.label="末次采样（中断时刻未知）";}
+            if(model.machine && model.marker==default(DateTime) && ReadTime(line,"最后有效采样 ",out stamp)){model.marker=stamp;model.label="末次采样（中断时刻未知）";}
             if(model.machine && ReadTime(line,"Windows 6008 估计中断于 ",out stamp)){model.marker=stamp;model.label="估计中断";}
             if(model.stutter && line.StartsWith(StutterReports.Span)){
                 var pair=line.Substring(StutterReports.Span.Length).Split(new[]{" 至 "},StringSplitOptions.None);
@@ -120,7 +124,7 @@ internal static class FaultChart {
             var row=Row.Match(line);
             if(!row.Success || !DateTime.TryParseExact(row.Groups[1].Value,new[]{Format,Format+".fff"},Invariant,DateTimeStyles.None,out stamp))continue;
             string body=row.Groups[2].Value;
-            if(body.StartsWith("CPU ")){
+            if(body.StartsWith("CPU ") || body.StartsWith("传感器采样 ")){
                 foreach(Match m in Regex.Matches(body,@"(延迟过程调用占用|硬件中断占用|系统内存提交率) ([\d.,]+) %"))model.Add(m.Groups[1].Value+" (%)",stamp,m.Groups[2].Value);
                 foreach(Match m in Temperature.Matches(body))model.Add(m.Groups[1].Value+" 温度 (°C)",stamp,m.Groups[2].Value);
                 foreach(Match m in Power.Matches(body))model.Add(m.Groups[1].Value+" (W)",stamp,m.Groups[2].Value);

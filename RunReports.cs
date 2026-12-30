@@ -132,6 +132,7 @@ internal sealed class RunReports {
         if(ReportFiles.Deleted(root,legacy) || ReportFiles.Deleted(root,path)){entries[file]=summary;return;}
         if(File.Exists(legacy)){entries[file]=summary;return;}
         var b=new StringBuilder().AppendLine(summary).AppendLine().AppendLine("Windows 应用程序日志  "+f.provider+" / "+f.id+" / 记录号 "+f.record);
+        b.AppendLine("程序名称  "+name);
         if(hang)b.AppendLine("应用停止响应。该事件本身不能确认进程发生异常崩溃。");
         else{
             b.AppendLine("故障模块  "+(module==""?"未记录":module)).AppendLine("异常代码  "+(code==""?"未记录":code)).AppendLine(Explain(code));

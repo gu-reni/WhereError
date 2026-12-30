@@ -7,9 +7,10 @@ using System.Runtime.InteropServices;
 // One bulk counter snapshot at each end of an existing foreground frame probe.
 // Windows x64 SYSTEM_EXTENDED_PROCESS_INFORMATION with extended thread records.
 internal sealed class ProcessComparison {
-    internal sealed class Counter {internal long born,cpu,read,write,privateBytes; internal string name;}
+    internal sealed class Counter {internal long born,cpu,read,write,privateBytes,hardFaults; internal string name;}
     internal sealed class Rate {internal double cpu,disk;}
     internal sealed class Window {
+        internal PagingEvidence paging;
         internal long game,at; internal int pid; internal bool slow;
         internal Dictionary<string,Rate> rates=new Dictionary<string,Rate>();
     }
@@ -36,7 +37,7 @@ internal sealed class ProcessComparison {
                     int len=(ushort)Marshal.ReadInt16(p,56);
                     if(pid>0 && pid<=int.MaxValue && len>0 && len<=1024 && ptr>=buffer.ToInt64()+pos && ptr<=buffer.ToInt64()+pos+size-len){
                         rows[(int)pid]=new Counter{born=Marshal.ReadInt64(p,32),name=Marshal.PtrToStringUni(new IntPtr(ptr),len/2),
-                            privateBytes=Marshal.ReadInt64(p,200),cpu=Marshal.ReadInt64(p,40)+Marshal.ReadInt64(p,48),
+                            hardFaults=unchecked((uint)Marshal.ReadInt32(p,16)),privateBytes=Marshal.ReadInt64(p,200),cpu=Marshal.ReadInt64(p,40)+Marshal.ReadInt64(p,48),
                             read=ext<=size-40?Marshal.ReadInt64(p,ext):-1,write=ext<=size-40?Marshal.ReadInt64(p,ext+8):-1};
                     }
                     if(next==0)break;pos+=next;
@@ -46,13 +47,25 @@ internal sealed class ProcessComparison {
         }
         return null;
     }
-    internal static Window Delta(Dictionary<int,Counter> first,Dictionary<int,Counter> last,double secs,int gamePid){
+    internal static Window Delta(Dictionary<int,Counter> first,Dictionary<int,Counter> last,double secs,int gamePid,PagingEvidence paging=null){
         if(first==null || last==null || secs<=0 || secs>12)return null;
-        var w=new Window();
+        var w=new Window{paging=paging};
+        if(paging!=null)paging.seconds=secs;
         bool disk=last.Values.Any(p=>p.read>0 || p.write>0);
         foreach(var pair in last){
             Counter a;var b=pair.Value;
-            if(pair.Key==gamePid || !first.TryGetValue(pair.Key,out a) || a.born!=b.born || a.cpu>b.cpu)continue;
+            if(!first.TryGetValue(pair.Key,out a) || a.born!=b.born || a.cpu>b.cpu)continue;
+            if(paging!=null){
+                double growth=(b.privateBytes-a.privateBytes)/1048576.0;
+                if(pair.Key==gamePid){
+                    if(b.hardFaults>=a.hardFaults)paging.faults=b.hardFaults-a.hardFaults;
+                    paging.gameGrowth=growth;
+                    if(disk && a.read>=0 && b.read>=a.read)paging.gameRead=(b.read-a.read)/1048576.0/secs;
+                }else if(growth>paging.growth){
+                    paging.growing=b.name;paging.growth=growth;paging.backgroundMiB=b.privateBytes/1048576.0;
+                }
+            }
+            if(pair.Key==gamePid)continue;
             w.rates[b.name+"（"+pair.Key+" / "+b.born+"）"]=new Rate{
                 cpu=100.0*(b.cpu-a.cpu)/TimeSpan.TicksPerSecond/secs/Environment.ProcessorCount,
                 disk=disk && a.read>=0 && a.write>=0 && b.read>=a.read && b.write>=a.write?((b.read-a.read)+(double)(b.write-a.write))/1048576/secs:-1};
@@ -60,6 +73,10 @@ internal sealed class ProcessComparison {
         return w;
     }
     readonly Queue<Window> recent=new Queue<Window>();
+    internal string PagingReport(Window w){
+        if(w==null || w.paging==null)return PagingEvidence.Absent;
+        return w.paging.Explain(recent.Where(v=>v.game==w.game && v.pid==w.pid));
+    }
     internal string Observe(Window w){
         recent.Enqueue(w);
         while(recent.Count>40 || recent.Peek().at<w.at-TimeSpan.TicksPerMinute*30)recent.Dequeue();

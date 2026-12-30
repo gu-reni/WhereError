@@ -54,7 +54,7 @@ internal static class Replay {
             return;
         }
         if(args.Length==2 && args[0]=="dump-read")Environment.Exit(DumpReader.Output(args[1]));
-        if(args.Length==2 && (args[0]=="v22-previews" || args[0]=="v21-previews")){
+        if(args.Length==2 && (args[0]=="v23-previews" || args[0]=="v22-previews" || args[0]=="v21-previews")){
             Application.EnableVisualStyles();
             var root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WE-preview-"+Guid.NewGuid())).FullName;
             try{
@@ -63,7 +63,8 @@ internal static class Replay {
                 typeof(Tracking).GetField("Folder",flags).SetValue(null,root);
                 if(Recorder.DefaultRoot!=root || Tracking.Folder!=root)throw new InvalidOperationException("演示目录未隔离");
                 using(var page=new Dashboard(false)){
-                    page.ShowInTaskbar=false;page.Show();page.Release22(args[1],root);
+                    page.ShowInTaskbar=false;page.Show();
+                    if(args[0]=="v23-previews")page.Release23(args[1],root);else page.Release22(args[1],root);
                 }
             }finally{Directory.Delete(root,true);}
             return;
@@ -71,6 +72,21 @@ internal static class Replay {
         if(args.Length==2 && args[0]=="release-previews"){
             Application.EnableVisualStyles();
             using(var dashboard=new Dashboard(false)){dashboard.ShowInTaskbar=false;dashboard.Show();dashboard.SaveReleasePreviews(args[1]);}
+            return;
+        }
+        if(args.Length==1 && args[0]=="paging-live"){
+            using(var probe=new PagingProbe()){
+                int pid=System.Diagnostics.Process.GetCurrentProcess().Id;
+                for(int i=0;i<3;i++){
+                    var clock=Stopwatch.StartNew();probe.Begin();
+                    var countersBefore=ProcessComparison.Snapshot();
+                    clock.Stop();Thread.Sleep(1100);clock.Start();
+                    var after=ProcessComparison.Snapshot();var p=probe.End();clock.Stop();
+                    var win=ProcessComparison.Delta(countersBefore,after,1.1,pid,p);
+                    Check(win!=null && p.Complete && p.output>=0 && p.queue>=0,"native page and disk counters");
+                    Console.WriteLine("read pair incl process snapshots "+clock.ElapsedMilliseconds+" ms, hard faults "+p.faults+" input "+p.input+" output "+p.output+" reads "+p.reads+" queue "+p.queue+" latency "+p.latency);
+                }
+            }
             return;
         }
         if(args.Length==1 && args[0]=="process-counters"){
@@ -106,6 +122,7 @@ internal static class Replay {
         Check(ProcessTraffic.FrameEvidence(frozen,true,out begin,out end)!=null && begin==frozen[44] && end==frozen[45],"single foreground freeze uses actual bracketing frames");
         Check(ProcessTraffic.FrameEvidence(frozen,false,out begin,out end)==null && ProcessTraffic.FrameEvidence(frozen.Take(46).ToList(),true,out begin,out end)==null,"unverified focus and missing recovery cannot confirm a freeze");
         var baseTime=new DateTime(2026,12,8,12,0,0,DateTimeKind.Utc);
+        PagingRules();
         var compareActivity=new ProcessComparison();string finding=null;
         for(int i=0;i<5;i++){
             bool hitch=i<2;
@@ -125,6 +142,25 @@ internal static class Replay {
         var sceneSummary=Analysis.SceneSummary(new List<Fact>{new Fact{id=6008,interruption=baseTime.AddSeconds(28)}},new List<Sample>{lastSample},baseTime.AddMinutes(1));
         Check(sceneSummary.Contains("DemoGame") && sceneSummary.Contains("距估计中断 8 秒") && sceneSummary.Contains("硬件状态未知"),"reboot scene preserves confirmation time and terminal evidence gap");
         Check(Analysis.SceneSummary(new List<Fact>(),new List<Sample>(),baseTime).Contains("没有已确认"),"old journal does not invent foreground identity");
+        var cutoff=baseTime.AddSeconds(22);
+        var power=new List<Fact>{new Fact{provider="EventLog",id=6008,interruption=cutoff}};
+        lastSample.sensorUtc=baseTime.AddSeconds(4).Ticks;lastSample.metrics["CPU | CPU Package Temperature"]=68;
+        var ages=Analysis.SceneSummary(power,new List<Sample>{lastSample},baseTime.AddHours(10));
+        Check(ages.Contains("距估计中断 18 秒") && ages.Contains("距估计中断 2 秒") && ages.Contains("GPU 最后可用温度：暂无读数"),"individual sensor ages and missing GPU");
+        var demoPath="2026-12-08_08-00-00_启动时发现上次异常中断_整机诊断报告_x.txt";
+        var aged=Analysis.Report(power,new List<Fact>(),new List<Sample>{lastSample},0,baseTime.AddHours(10));
+        var agedPlot=FaultChart.Parse(demoPath,aged);
+        Check(Math.Abs((agedPlot.marker-agedPlot.series["CPU 温度 (°C)"].Keys.Single()).TotalSeconds-18)<0.1,"temperature curve preserves sensor age and estimated interruption");
+        string redacted=System.Text.Encoding.UTF8.GetString(FaultPackage.Build(demoPath,aged,agedPlot,null,true)["诊断报告.txt"]);
+        Check(redacted.Contains("温度距估计中断 18 秒") && redacted.Contains("系统采样距估计中断 2 秒"),"temperature and system freshness retained after redaction");
+        var oldDisplay=new Fact{provider="Display",id=4101,time=cutoff.AddHours(-8)};
+        var oldOnly=Analysis.Report(power,new List<Fact>{oldDisplay},new List<Sample>(),0,baseTime.AddHours(10));
+        Check(oldOnly.Contains("背景") && !oldOnly.Contains("有迹象：") && oldOnly.Contains("6008 估计中断于"),"old driver recovery excluded without hardware readings");
+        oldDisplay.time=cutoff.AddSeconds(-10);
+        Check(Analysis.Report(power,new List<Fact>{oldDisplay},new List<Sample>(),0,baseTime.AddHours(10)).Contains("中断前 10 秒"),"nearby driver recovery timed");
+        power[0].interruption=baseTime;
+        var conflict=Analysis.Report(power,new List<Fact>(),new List<Sample>{lastSample},0,baseTime.AddHours(10));
+        Check(conflict.Contains("时间冲突") && !conflict.Contains("6008 估计中断于"),"conflicting 6008 cannot override sample");
         var pressure=Enumerable.Range(0,11).Select(i=>new Dictionary<string,long>{{"Growing / 1",i*65000000L},{"Stable / 2",900000000L}});
         Check(Health.Trend(pressure).Contains("Growing") && !Health.Trend(pressure).Contains("Stable"),"memory trend excludes stable processes");
         Check(Health.Difference("Driver 1",new[]{"Driver 2"},baseTime).Contains("Driver 1") && Health.Difference("",new[]{"Driver 1"},baseTime)=="","first inventory is a baseline, changes retain old versions");
@@ -228,6 +264,8 @@ internal static class Replay {
         DateTime before=boot.AddHours(-2);
         string dir=Directory.CreateDirectory(Path.Combine(fixture,"sessions",Recorder.BootKey(before))).FullName;
         try{
+            StageOne(fixture+"-stage");
+            StageTwo(fixture+"-episodes");
             var when=boot.AddSeconds(-10);
             var nearSample=new Sample{utc=when.Ticks,metrics=new Dictionary<string,double>{{"CPU load %",17}}};
             var earlier=new Sample{utc=when.AddMinutes(-5).Ticks,metrics=new Dictionary<string,double>{{"CPU load %",99}}};
@@ -385,6 +423,7 @@ internal static class Replay {
             using(var window=new Dashboard(false)){
                 window.CreateControl();window.ShowInTaskbar=false;window.Opacity=0;window.Show();
                 window.CheckReportSelection();
+                window.CheckEpisodeSelection();
                 window.CheckSceneTab(sceneSummary);
                 window.CheckTools();
                 window.CheckOverview();
@@ -409,6 +448,159 @@ internal static class Replay {
     static NetRound[] Rounds(int gw,int a,int b){
         var last=DateTime.UtcNow;
         return Enumerable.Range(0,6).Select(i=>new NetRound{at=last.AddSeconds((i-5)*5),hasRoute=true,comparable=true,gateway=gw,first=a,second=b}).ToArray();
+    }
+    static void PagingRules(){
+        var history=new ProcessComparison();
+        var before=new Dictionary<int,ProcessComparison.Counter>{
+            {8,new ProcessComparison.Counter{born=1,hardFaults=100}},{10,new ProcessComparison.Counter{born=2}}};
+        var after=new Dictionary<int,ProcessComparison.Counter>{
+            {8,new ProcessComparison.Counter{born=1,hardFaults=500}},{10,new ProcessComparison.Counter{born=2,name="PrivateApp",privateBytes=120*1048576}}};
+        for(int i=1;i<=3;i++)history.Observe(new ProcessComparison.Window{game=1,pid=8,at=i,
+            paging=new PagingEvidence{seconds=4,total=12288,available=3000,reads=2,input=8,faults=3}});
+        var p=new PagingEvidence{total=12288,available=172,commit=80,reads=486,input=17000,output=1,latency=126,queue=4};
+        var w=ProcessComparison.Delta(before,after,4,8,p);w.pid=8;w.game=1;w.slow=true;w.at=4;
+        history.Observe(w);
+        string text=history.PagingReport(w);
+        Check(text.Contains(PagingEvidence.Pressure) && text.Contains("400 次") && text.Contains("卡顿 1/1，流畅 0/3") && text.Contains("PrivateApp"),"low available RAM, hard faults, disk wait and smooth controls");
+        var raw="应用帧提交波动　Game（PID 8） 前台画面冻结\r\n"+text;
+        Check(ReportBrief.Read(raw,false).StartsWith("本次归因　"+PagingEvidence.Pressure),"memory diagnosis on first screen");
+        string file="2026-12-06_10-00-00_自动卡顿线索.txt";
+        var safe=System.Text.Encoding.UTF8.GetString(FaultPackage.Build(file,raw,FaultChart.Parse(file,raw),null,true)["诊断报告.txt"]);
+        Check(!safe.Contains("PrivateApp") && safe.Contains("120 MiB") && safe.Contains("400 次") && safe.Contains("126 ms") && safe.Contains("流畅 0/3"),"paging export is numerical and anonymous");
+        string root=Path.Combine(Path.GetTempPath(),"WhereError-paging-"+Guid.NewGuid());
+        try{
+            var at=DateTime.UtcNow;
+            var game=new TrafficWindow{framePid=8,frameProcessStart=at.AddMinutes(-5).Ticks,frameUtc=at.AddMilliseconds(-856).Ticks,
+                frameEndUtc=at.Ticks,frameEvidence="Game（PID 8） 前台画面冻结",paging=text};
+            var sent=Recorder.Decode(Recorder.Encode(new Sample{utc=at.Ticks,traffic=game,metrics=new Dictionary<string,double>()}));
+            var recorder=new StutterReports(root);
+            recorder.Observe(at,new NetRound[0],sent.traffic);
+            recorder.Observe(at.AddMinutes(3),new NetRound[0],null);
+            var report=RunReports.Read(ReportFiles.Reports(root).Single());
+            Check(report.Contains(text) && report.Contains("后两分钟") && ReportBrief.Read(report,false).Contains("400 次"),"paging survives service transport and finalized game report");
+        }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+        p.available=4096;
+        Check(history.PagingReport(w).Contains(PagingEvidence.Storage),"healthy RAM with latency prioritizes storage");
+        p.latency=1;
+        Check(history.PagingReport(w).Contains(PagingEvidence.Loading),"resource reads alone are inconclusive");
+        p.available=172;p.faults=0;
+        Check(history.PagingReport(w).Contains(PagingEvidence.Low),"low RAM alone does not prove paging");
+        p.reads=-1;
+        Check(history.PagingReport(w).Contains(PagingEvidence.Missing),"missing counters do not become zero");
+        after[8].born=9;
+        Check(ProcessComparison.Delta(before,after,4,8,new PagingEvidence()).paging.faults<0,"PID reuse has no fault delta");
+    }
+    static void StageTwo(string root){
+        Directory.CreateDirectory(root);
+        try{
+            var at=new DateTime(2026,12,7,22,0,0,DateTimeKind.Local).ToUniversalTime();
+            var session=Directory.CreateDirectory(Path.Combine(root,"sessions",Recorder.BootKey(Recorder.Boot()))).FullName;
+            var shared=new Sample{utc=at.AddSeconds(-10).Ticks,metrics=new Dictionary<string,double>{{"CPU temperature C",66}}};
+            var earlier=new Sample{utc=at.AddSeconds(-110).Ticks,metrics=new Dictionary<string,double>{{"CPU temperature C",52}}};
+            var after=new Sample{utc=at.AddSeconds(135).Ticks,metrics=new Dictionary<string,double>{{"CPU temperature C",88}}};
+            File.WriteAllLines(Path.Combine(session,earlier.utc+"-part.log"),new[]{Recorder.Encode(earlier),Recorder.Encode(shared),Recorder.Encode(after)});
+            var rec=new StutterReports(root);
+            for(int i=0;i<2;i++){
+                var t=at.AddSeconds(30*i);
+                string ms=i==0?"850":"620";
+                rec.Observe(t.AddSeconds(1),new NetRound[0],new TrafficWindow{framePid=14,frameProcessStart=at.AddMinutes(-3).Ticks,
+                    frameUtc=t.Ticks,frameEndUtc=t.AddMilliseconds(int.Parse(ms)).Ticks,comparison="Window"+i,
+                    frameEvidence="TslGame（PID 14） 前台画面冻结\r\n"+t.ToLocalTime().ToString(StutterReports.Clock)+"  帧提交间隔峰值 "+ms+" ms"});
+            }
+            var file=ReportFiles.Reports(root).Single();
+            rec.Observe(at.AddSeconds(145),new NetRound[0],null);
+            var partial=new ReportEpisodes(file,RunReports.Read(file));
+            Check(partial.Count==2 && partial[1].Contains("后两分钟") && partial[0].Contains("等待后续"),"overlapping events finalize independently");
+            rec.Observe(at.AddSeconds(175),new NetRound[0],null);
+            string raw=RunReports.Read(file);
+            var view=new ReportEpisodes(file,raw);
+            Check(raw.Split(new[]{"CPU 66 °C"},StringSplitOptions.None).Length==2 && view[1].Contains("CPU 66 °C") && view[0].Contains("CPU 66 °C"),"overlapping telemetry stored once and expanded twice");
+            Check(view.labels[0].Contains("第 2 次 · 620 ms") && view.labels[1].Contains("第 1 次 · 850 ms"),"episode chronology and duration");
+            for(int i=0;i<2;i++){
+                string text=view[i];var plot=FaultChart.Parse(file,text);
+                Check(plot.marker==at.ToLocalTime().AddSeconds(30*(1-i)) && (plot.spanEnd-plot.marker).TotalMilliseconds==(i==0?620:850) &&
+                    plot.series["帧提交间隔峰值 (ms)"].Count==1 && text.Contains("Window"+(1-i)) && !text.Contains("Window"+i),"isolated frame marker, duration and evidence "+i);
+                var anon=System.Text.Encoding.UTF8.GetString(FaultPackage.Build(file,text,plot,null,true)["诊断报告.txt"]);
+                Check(!anon.Contains(i==0?"850 ms":"620 ms") && !anon.Contains("TslGame") && !text.Contains(i==0?"CPU 52 °C":"CPU 88 °C"),"selected export excludes neighboring event "+i);
+            }
+            var legacy=GameArchive.First(view[0])+"\r\n"+GameArchive.Key(view[1])+"\r\n"+GameArchive.Key(view[0])+"\r\n最近一次现场\r\n"+view[0].Substring(view[0].IndexOf("应用帧提交波动"));
+            var old=new ReportEpisodes(file,legacy);
+            Check(old.Count==2 && old[1].Contains(GameArchive.Legacy) && FaultChart.Parse(file,old[1]).series.Count==0 && !old[1].Contains("620 ms"),"legacy ledger cannot borrow newest graph");
+            var boot=at.AddDays(-10);
+            var service=new RunReports(root,boot);service.Initialize();
+            for(int i=0;i<6;i++){
+                bool hang=i==4;
+                var fields=new Dictionary<string,string>{{"AppName",i==5?"Other.exe":"TslGame.exe"},{"AppVersion",i==1?"0.9":"1.0"},{"ModuleName","Engine.dll"},{"ExceptionCode",i==0?"0xC0000005":"c0000005"}};
+                service.Add(new Fact{provider=hang?"Application Hang":"Application Error",id=hang?1002:1000,time=at.AddSeconds(new[]{-86400,-500,-16,0,-1,1}[i]),record=201+i,fields=fields},new List<Fact>());
+            }
+            var apps=ApplicationIncident.Read(root,boot.ToLocalTime(),at.ToLocalTime().AddMinutes(1)).ToArray();
+            var chosen=apps.Single(a=>a.at==at.ToLocalTime());
+            var analysis=chosen.Explain(apps.Concat(apps));
+            Check(analysis.Contains("3/4") && analysis.Contains("无响应 1 次") && analysis.Contains("访问冲突") && analysis.Contains("不能证明"),"application crash recurrence across dates, version isolation and hang separation");
+            Check(chosen.Explain(apps.Where(a=>a.at>at.ToLocalTime().AddDays(-1))).Contains("2/3"),"same version, code, module 2/3");
+            var missing=ApplicationIncident.Parse(file,RunReports.Stamp(at)+"  软件崩溃  TslGame.exe  c0000005  engine.dll\r\n故障模块  engine.dll\r\n异常代码  c0000005");
+            Check(missing.Signature==null && missing.Explain(apps).Contains("不完整"),"legacy missing version cannot confirm match");
+            string crash=SymptomReport.Analyze("软件闪退",at.ToLocalTime().AddSeconds(1),root,"TslGame","");
+            Check(crash.Contains("3/4") && !crash.Contains("Other.exe") && crash.IndexOf("软件闪退　TslGame.exe")<crash.IndexOf("最长帧间隔"),"symptom and application prioritized over unrelated nearest event");
+            string slow=SymptomReport.Analyze("游戏卡顿",at.ToLocalTime().AddSeconds(31),root,"TslGame.exe","");
+            Check(slow.Contains("游戏卡顿　TslGame") && slow.IndexOf("620 ms")<slow.IndexOf("850 ms"),"nearest episode selected by symptom");
+            Check(SymptomReport.Analyze("软件无响应",at.ToLocalTime(),root,"TslGame","").Contains("无响应单独统计") &&
+                SymptomReport.Analyze("突然关机或重启",at.ToLocalTime(),root,"","").Contains("未找到直接匹配"),"hang and missing machine incident remain distinct");
+        }finally{Directory.Delete(root,true);}
+    }
+    static void StageOne(string root){
+        Directory.CreateDirectory(root);
+        try{
+            var at=new DateTime(2026,12,7,22,0,0,DateTimeKind.Local).ToUniversalTime();
+            var file=Path.Combine(root,"2026-12-08_08-00-00_启动时发现上次异常中断_整机诊断报告_x.txt");
+            var body=Analysis.Report(new List<Fact>{new Fact{provider="EventLog",id=6008,interruption=at}},new List<Fact>(),new List<Sample>(),1,at.AddHours(10));
+            File.WriteAllText(file,body);
+            string caption;FaultChart.Latest(new[]{file},out caption);
+            Check(FaultChart.Occurred(file)==at.ToLocalTime() && FaultChart.Parse(file,body).marker==at.ToLocalTime() && caption==FaultChart.ArchiveCaption(file),"overnight outage without samples has one time");
+            string earlier=Path.Combine(root,"2026-12-07_08-00-00_整机诊断报告_a.txt");
+            File.WriteAllText(earlier,"硬件线索：存在 WHEA 硬件记录。\r\n同期 WHEA 设备　A");
+            var distinct=Analysis.CompareReboots(root,file,"硬件线索：存在 WHEA 硬件记录。\r\n同期 WHEA 设备　B");
+            Check(!distinct.Contains("重复线索") && Analysis.CompareReboots(root,file,File.ReadAllText(earlier)).Contains("重复线索"),"WHEA repeats need matching device evidence");
+            var burst=Rounds(3,25,25);
+            for(int i=0;i<6;i++){
+                burst[i].at=at.AddSeconds(5*i-25);burst[i].down=10000000;
+                if(i>=4)burst[i].first=burst[i].second=140;
+            }
+            var w=new TrafficWindow{start=at.AddSeconds(-4).Ticks,end=at.Ticks,top=new[]{new TrafficRate{name="SecretDownload",down=8000000}}};
+            Check(NetworkMonitor.Diagnose(burst).Contains("短时") && NetworkMonitor.Competition(w,burst).Contains("SecretDownload") && ReportBrief.Network(burst,w).Contains("争用"),"140 ms relative spike shared by live and saved reports");
+            burst[4].gateway=burst[5].gateway=55;
+            Check(ReportBrief.Network(burst,null).Contains("本地链路") && NetworkMonitor.Diagnose(burst).Contains("55 ms"),"relative gateway delay below 60 ms");
+            burst[4].gateway=burst[5].gateway=3;burst[5].path="new";
+            Check(!StutterReports.NetworkSpike(burst),"route change resets baseline");
+            burst[5].path=null;
+            var record=new StutterReports(root);
+            var game=new TrafficWindow{framePid=21,frameProcessStart=at.AddHours(-1).Ticks,frameUtc=at.AddSeconds(-30).Ticks,frameEndUtc=at.AddSeconds(-30).AddMilliseconds(850).Ticks,frameEvidence="Game（PID 21） 冻结"};
+            record.Observe(at,burst,game);
+            var files=ReportFiles.Reports(root).ToArray();
+            var net=files.Single(p=>p.Contains("当日汇总"));
+            Check(files.Length==2 && !RunReports.Read(files.Single(p=>p.Contains("游戏会话"))).Contains("网络异常首轮"),"separate unrelated freeze and network events");
+            var unmatched=new TrafficWindow{start=at.AddSeconds(1).Ticks,end=at.AddSeconds(4).Ticks,top=w.top};
+            record.Observe(at.AddSeconds(5),new NetRound[0],unmatched);
+            Check(RunReports.Read(net).Contains("覆盖 0/2") && !RunReports.Read(net).Contains("SecretDownload"),"non-overlapping traffic ignored");
+            record.Observe(at.AddSeconds(8),new NetRound[0],w);
+            var raw=RunReports.Read(net);
+            Check(raw.Contains("覆盖 1/2") && raw.Contains("64 Mbps") && raw.Contains("80 Mbps") && raw.Contains("SecretDownload"),"late traffic updates original event");
+            var safe=System.Text.Encoding.UTF8.GetString(FaultPackage.Build(net,raw,FaultChart.Parse(net,raw),null,true)["诊断报告.txt"]);
+            Check(safe.Contains("覆盖 1/2") && safe.Contains("25 / 25 ms") && safe.Contains("64 Mbps") && !safe.Contains("SecretDownload"),"redacted traffic retains rates and coverage");
+            var monitor=new NetworkMonitor(root);
+            foreach(var r in burst)monitor.Update(r,w);
+            Check(monitor.summary.Contains("短时") && monitor.summary.Contains("SecretDownload"),"live summary uses identical process evidence");
+            for(int i=1;i<=14;i++){
+                var next=new NetRound{at=at.AddSeconds(5*i),hasRoute=true,comparable=true,gateway=3,first=140,second=140};
+                monitor.Update(next,null);
+            }
+            Check(monitor.summary.Contains("持续异常") && monitor.summary.Contains("16 轮"),"sustained spike survives 12-probe buffer");
+            monitor.Update(new NetRound{at=at.AddSeconds(75),hasRoute=true,comparable=true,gateway=3,first=25,second=25},null);
+            Check(monitor.summary.Contains("已回落") && monitor.summary.Contains(RunReports.Stamp(at.AddSeconds(70))) && monitor.summary.Contains(RunReports.Stamp(at.AddSeconds(75))),"live recovery distinguishes incident and current time");
+            ReportFiles.Delete(root,ReportFiles.Id(root,net));
+            record.Observe(at.AddSeconds(150),new NetRound[0],w);
+            Check(!File.Exists(net),"late update respects deletion");
+        }finally{Directory.Delete(root,true);}
     }
     static void NetworkRules(){
         Check(NetworkMonitor.Diagnose(Rounds(3,20,30)).Contains("平稳"),"responsive gateway and internet");
@@ -571,8 +763,12 @@ internal sealed partial class Dashboard {
             File.WriteAllText(marker,"2");
             if(App.SetupCurrent(marker))throw new Exception("v2.1 upgrade skipped");
             File.WriteAllText(marker,"3");
-            if(!App.SetupCurrent(marker))throw new Exception("v2.2 reinstall loop");
-            Console.WriteLine("PASS v2.2 installation marker distinguishes v2.1");
+            if(App.SetupCurrent(marker))throw new Exception("v2.2 upgrade skipped");
+            File.WriteAllText(marker,"4");
+            if(App.SetupCurrent(marker))throw new Exception("phase one upgrade skipped");
+            File.WriteAllText(marker,"5");
+            if(!App.SetupCurrent(marker))throw new Exception("v2.3 reinstall loop");
+            Console.WriteLine("PASS v2.3 installation marker distinguishes v2.2");
             long end=DateTime.UtcNow.Ticks;
             var file=Path.Combine(root,"01.log");
             Func<int,int,string> line=(seconds,temp)=>Recorder.Encode(new Sample{utc=end-seconds*TimeSpan.TicksPerSecond,
@@ -642,6 +838,50 @@ internal sealed partial class Dashboard {
             Console.WriteLine("PASS machine report opens directly on the saved game scene");
         }finally{File.Delete(path);}
     }
+    internal void CheckEpisodeSelection(){
+        string root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WE-view-"+Guid.NewGuid())).FullName;
+        try{
+            var at=new DateTime(2018,7,7,20,0,0,DateTimeKind.Local).ToUniversalTime();
+            var rec=new StutterReports(root);
+            for(int i=0;i<2;i++){
+                var tick=at.AddSeconds(30*i);
+                rec.Observe(tick.AddSeconds(1),new NetRound[0],new TrafficWindow{framePid=90,frameProcessStart=at.AddMinutes(-5).Ticks,
+                    frameUtc=tick.Ticks,frameEndUtc=tick.AddMilliseconds(i==0?850:620).Ticks,frameEvidence="Demo（PID 90） 前台画面冻结"});
+            }
+            var path=ReportFiles.Reports(root).Single();
+            ReadReport(path,false,1);
+            using(var view=OwnedForms.Single()){
+                var selector=view.Controls.OfType<ComboBox>().Single();
+                var tabs=view.Controls.OfType<TabControl>().Single();
+                var diagnosis=tabs.TabPages[0].Controls.OfType<DiagnosisView>().Single();
+                var text=tabs.TabPages[2].Controls.OfType<TextBox>().Single();
+                if(!selector.Text.Contains("850 ms") || text.Text.Contains("620 ms") || ((FaultChart.Plot)diagnosis.Chart.Tag).marker!=at.ToLocalTime())
+                    throw new Exception("first episode mismatch");
+                selector.SelectedIndex=0;
+                if(!text.Text.Contains("620 ms") || text.Text.Contains("850 ms") || ((FaultChart.Plot)diagnosis.Chart.Tag).marker!=at.AddSeconds(30).ToLocalTime())
+                    throw new Exception("second episode mismatch");
+                tabs.SelectedIndex=1;selector.SelectedIndex=1;
+                if(((FaultChart.Plot)tabs.TabPages[1].Tag).marker!=at.ToLocalTime())throw new Exception("chart tab mismatch");
+                Console.WriteLine("PASS episode selector, diagnostic view, detailed text and chart switch together");
+            }
+            var service=new RunReports(root,at.AddHours(-1));service.Initialize();
+            for(int i=0;i<2;i++)service.Add(new Fact{time=at.AddSeconds(i),id=1000,provider="Application Error",record=i+1,
+                fields=new Dictionary<string,string>{{"AppName","GameFixture.exe"},{"AppVersion","1.2"},{"ModuleName","core.dll"},{"ExceptionCode","c0000005"}}},new List<Fact>());
+            ReadReport(ReportFiles.Reports(root).Single(ApplicationIncident.FileKind),false);
+            using(var view=OwnedForms.Single()){
+                var tabs=view.Controls.OfType<TabControl>().Single();
+                var box=tabs.SelectedTab.Controls.OfType<TextBox>().Single();
+                var list=tabs.SelectedTab.Controls.OfType<Panel>().Single().Controls.OfType<ListBox>().Single();
+                var wait=Stopwatch.StartNew();
+                while(list.Items.Count<2 && wait.ElapsedMilliseconds<3000){Application.DoEvents();Thread.Sleep(10);}
+                if(!box.Text.Contains("2/2") || list.Items.Count!=2)throw new Exception("recurring crash tab "+box.Text);
+                list.SelectedIndex=1;
+                typeof(ListBox).GetMethod("OnDoubleClick",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance).Invoke(list,new object[]{EventArgs.Empty});
+                if(view.Controls.OfType<ComboBox>().Single().SelectedIndex!=1)throw new Exception("crash time navigation");
+                Console.WriteLine("PASS recurring crash view opens the matching timestamp");
+            }
+        }finally{Directory.Delete(root,true);}
+    }
     internal void CheckReportSelection(){
         var file=Path.GetTempFileName();
         try{
@@ -696,6 +936,83 @@ internal sealed partial class Dashboard {
                 }
             }
         }finally{Directory.Delete(dir,true);}
+    }
+    internal void Release23(string output,string root){
+        refresh.Stop();Directory.CreateDirectory(output);
+        var at=new DateTime(2026,12,10,19,24,16,DateTimeKind.Local);
+        var start=at.AddMinutes(-12).ToUniversalTime();
+        var session=Directory.CreateDirectory(Path.Combine(root,"sessions",Recorder.BootKey(Recorder.Boot()))).FullName;
+        var first=at.AddSeconds(-122).ToUniversalTime();
+        using(var journal=new StreamWriter(Path.Combine(session,first.Ticks+"-demo.log"))){
+            for(int i=0;i<11;i++){
+                var time=first.AddSeconds(i*30);
+                var scene=new FrameScene{from=time.Ticks,to=time.AddSeconds(4).Ticks,pauseFrom=time.AddSeconds(4).Ticks,
+                    pauseUntil=time.AddSeconds(30).Ticks,state=i>=4 && i<=6?"已采样，发现帧异常":"已采样，未发现帧异常"};
+                scene.gameStart=start.Ticks;scene.app="ExampleGame";
+                Tracking.Record(root,scene);
+                journal.WriteLine(Recorder.Encode(new Sample{utc=scene.to,scene=scene,metrics=new Dictionary<string,double>()}));
+            }
+        }
+        var recorder=new StutterReports(root);
+        var windows=new List<ProcessComparison.Window>();
+        for(int i=0;i<4;i++)windows.Add(new ProcessComparison.Window{paging=new PagingEvidence{
+            available=2260,total=12288,reads=2,input=8,seconds=4,faults=4}});
+        foreach(int ms in new[]{850,620,740}){
+            var time=at.AddSeconds((windows.Count-4)*30);
+            var evidence=new System.Text.StringBuilder("ExampleGame（PID 2048） 前台画面冻结，帧提交暂停 "+ms+" ms 后恢复。");
+            for(int j=-15;j<=22;j++){
+                if(j>0 && j*100<ms)continue;
+                bool gap=j==(ms+99)/100;
+                evidence.Append("\r\n"+time.AddMilliseconds(gap?ms:j*100).ToString(StutterReports.Clock)+
+                    "  帧提交间隔峰值 "+(gap?ms:16+Math.Abs(j*7)%5)+" ms");
+            }
+            var sample=new PagingEvidence{available=ms==850?2100:172,total=12288,commit=83,seconds=4,
+                faults=ms==850?6:400,input=ms==850?12:17000,output=256,reads=ms==850?3:486,latency=ms==850?1:126,queue=3.2,gameRead=ms==850?1:18};
+            windows.Add(new ProcessComparison.Window{slow=true,paging=sample});
+            var utc=time.ToUniversalTime();
+            recorder.Observe(utc.AddSeconds(1),new NetRound[0],new TrafficWindow{framePid=2048,frameProcessStart=start.Ticks,
+                frameUtc=utc.Ticks,frameEndUtc=utc.AddMilliseconds(ms).Ticks,frameEvidence=evidence.ToString(),paging=sample.Explain(windows),
+                comparison="本次已记录游戏进程和同期采样。"});
+        }
+        recorder.Observe(at.AddMinutes(5).ToUniversalTime(),new NetRound[0],null);
+        var file=ReportFiles.Reports(root).Single();
+        var reports=new RunReports(root,start);reports.Initialize();
+        for(int i=0;i<4;i++){
+            bool hang=i==1;
+            reports.Add(new Fact{provider=hang?"Application Hang":"Application Error",id=hang?1002:1000,record=300+i,
+                time=at.AddMinutes(23+i*8).ToUniversalTime(),fields=new Dictionary<string,string>{{"AppName","ExampleGame.exe"},
+                {"ModuleName",i==2?"renderer.dll":"engine.dll"},{"AppVersion","1.8.2"},{"ExceptionCode","c0000005"}}},new List<Fact>());
+        }
+        ClientSize=new Size(1240,828);running=true;lastReading=DateTime.UtcNow;
+        status.Text="正在后台记录";action.Text="暂停记录";startup.Text="开机自启 · 已开启";
+        Navigate(3,root);SetAttention(0);sampleState.Text="常规采样 5 秒 · 19:35:02";
+        var chooser=archivePage.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<ComboBox>().Last();
+        chooser.SelectedIndex=2;Application.DoEvents();
+        CaptureRelease(this,Path.Combine(output,"episodes.png"));
+        ReadReport(file,false,1);
+        using(var dialog=OwnedForms.Single()){
+            dialog.ClientSize=new Size(1170,825);Application.DoEvents();
+            CaptureRelease(dialog,Path.Combine(output,"paging.png"));
+        }
+        OpenTools(1);sampleState.Text="常规采样 5 秒 · 19:35:02";
+        var bar=tabs.SelectedTab.Controls.OfType<FlowLayoutPanel>().Single();
+        bar.Controls.OfType<DateTimePicker>().Single().Value=at.AddSeconds(30);
+        bar.Controls.OfType<TextBox>().Single().Text="ExampleGame.exe";
+        var box=tabs.SelectedTab.Controls.OfType<RoundedPanel>().Single().Controls.OfType<TextBox>().Single();
+        box.Text=SymptomReport.Analyze("游戏卡顿",at.AddSeconds(30),root,"ExampleGame.exe","该时段没有匹配的系统变更或异常记录。");
+        box.Select(0,0);Application.DoEvents();
+        CaptureRelease(this,Path.Combine(output,"symptoms.png"));
+        ReadReport(ReportFiles.Reports(root).Single(p=>p.Contains("_软件崩溃_")),false);
+        using(var dialog=OwnedForms.Single()){
+            var tab=dialog.Controls.OfType<TabControl>().Single().SelectedTab;
+            var watch=Stopwatch.StartNew();
+            while(!tab.Controls.OfType<TextBox>().Single().Text.Contains("2/3") && watch.ElapsedMilliseconds<5000){
+                Application.DoEvents();Thread.Sleep(10);
+            }
+            if(!tab.Controls.OfType<TextBox>().Single().Text.Contains("2/3"))throw new Exception("Missing crash history");
+            dialog.ClientSize=new Size(1040,666);Application.DoEvents();
+            CaptureRelease(dialog,Path.Combine(output,"crashes.png"));
+        }
     }
     internal void Release22(string output,string root){
         refresh.Stop();
