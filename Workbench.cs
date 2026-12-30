@@ -54,7 +54,13 @@ internal sealed partial class Dashboard {
         if(windows.Length==0)lines.Add("暂无近期窗口，请等待传感器服务刷新。");
         foreach(var group in windows.GroupBy(p=>p.FrameState))lines.Add(group.Key+"　"+group.Count()+" 个");
         lines.Add("");
-        lines.AddRange(windows.Select(p=>new DateTime(p.Frame,DateTimeKind.Utc).ToLocalTime().ToString("HH:mm:ss")+"　"+p.FrameState+(p.Scene==null || p.Scene.automatic==null?"":"　"+p.Scene.automatic+" · "+p.Scene.app)));
+        lines.Add("窗口结束时间　采样结果　本轮模式 → 下轮模式");
+        foreach(var point in windows){
+            var scene=point.Scene;
+            string mode=scene==null?"":scene.mode==null?"历史记录":scene.mode+" → "+scene.nextMode;
+            lines.Add(new DateTime(point.Frame,DateTimeKind.Utc).ToLocalTime().ToString("HH:mm:ss")+"　"+point.FrameState+"　"+mode+
+                (scene==null || string.IsNullOrEmpty(scene.app)?"":" · "+scene.app));
+        }
         using(var form=new Form{Width=740,Height=560,Font=Font,Text="采样覆盖与记录自检",StartPosition=FormStartPosition.CenterParent}){
             var details=OutputBox();details.Text=string.Join("\r\n",lines)+"\r\n\r\n"+CheckHealth();
             details.Select(0,0);form.Controls.Add(details);form.ShowDialog(this);
@@ -138,7 +144,8 @@ internal sealed partial class Dashboard {
 
         var results=OutputBox();var query=Toolbar();var time=ClockPicker();
         time.CustomFormat="yyyy-MM-dd HH:mm:ss";time.Width=206;
-        var symptom=Choice("游戏卡顿","突然关机或重启","软件闪退","软件无响应","网络异常","黑屏或蓝屏","电脑运行缓慢","USB 设备异常");
+        var symptom=Choice("游戏卡顿","突然关机或重启","软件闪退","软件无响应","网络异常","黑屏后恢复","蓝屏","整机无响应后重启","存储设备异常","硬件错误记录","电脑运行缓慢","USB 设备异常");
+        symptom.Width=174;
         var target=new TextBox{Width=142,Margin=new Padding(0,5,10,4),AccessibleName="可选应用进程名"};
         query.Controls.Add(symptom);query.Controls.Add(time);
         query.Controls.Add(new Label{Text="进程名（选填）",AutoSize=true,Margin=new Padding(0,8,0,4)});query.Controls.Add(target);
@@ -202,43 +209,57 @@ internal sealed partial class Dashboard {
     }
     TabPage BuildProfiles(TabControl tabs){
         var box=new GameSheet();var bar=Toolbar();var app=Choice();app.Width=150;
-        var modeBox=Choice("日常记录","深度诊断");modeBox.Width=94;
+        var modeBox=Choice(Tracking.Modes);modeBox.Width=106;
         var pill=new PillLabel{Margin=new Padding(4,8,4,0)};
         string notice="";
         var when=ClockPicker();var statusBox=Choice("待验证","已解决","暂时改善","仍然存在","暂未复现");
         var rounds=new Tracking.Round[0];
-        var notes=new Dictionary<string,string>();
+        var notes=new Tracking.Mark[0];
+        var marks=Choice();marks.Width=200;marks.DropDownWidth=420;marks.AccessibleName="历史变更";
+        when.CustomFormat="yyyy-MM-dd HH:mm:ss";
         string action="";
         statusBox.Width=106;when.Width=196;
         Action show=()=>{
-            var items=rounds.Where(r=>r.name==app.Text && r.deep==(modeBox.SelectedIndex==1)).OrderByDescending(r=>r.at).ToArray();
+            var items=Tracking.Slice(rounds,notes,app.Text,modeBox.Text,when.Value.ToUniversalTime());
             pill.Text=statusBox.Text;pill.Fill=Theme.AccentTealSoft;pill.ForeColor=Theme.AccentTeal;
             box.Set(items,when.Value.ToUniversalTime(),app.Items.Count==0?"尚无可比的前台 DXGI 应用记录。":notice==""?action:notice);
             notice="";
         };
         statusBox.SelectedIndexChanged+=(o,e)=>show();
         modeBox.SelectedIndexChanged+=(o,e)=>show();
-        app.SelectedIndexChanged+=(o,e)=>{
-            string data;long ticks;action="";
-            if(notes.TryGetValue(app.Text,out data) && long.TryParse(data.Split('\t')[0],out ticks) && ticks>when.MinDate.Ticks && ticks<when.MaxDate.Ticks){
-                if(data.Split('\t').Length>=3)action=data.Split('\t')[1];
-                when.Value=new DateTime(ticks);statusBox.SelectedItem=data.Split('\t').Last();
-            }else{when.Value=DateTime.Now;statusBox.SelectedIndex=0;}
+        marks.SelectedIndexChanged+=(o,e)=>{
+            var mark=marks.SelectedItem as Tracking.Mark;
+            action=mark==null?"":mark.action;
+            when.Value=mark==null || mark.time<when.MinDate || mark.time>when.MaxDate?DateTime.Now:mark.time;
+            statusBox.SelectedItem=mark==null?"待验证":mark.status;
             show();
+        };
+        Action<DateTime?> reloadMarks=selected=>{
+            marks.Items.Clear();marks.Items.Add("新增变更…");
+            var list=notes.Where(m=>m.name==app.Text).ToArray();marks.Items.AddRange(list);
+            int index=selected.HasValue?Array.FindIndex(list,m=>m.time==selected.Value):0;
+            marks.SelectedIndex=list.Length==0?0:index+1;
+        };
+        app.SelectedIndexChanged+=(o,e)=>{
+            var latest=rounds.Where(r=>r.name==app.Text).OrderBy(r=>r.mode==Tracking.Burst).ThenByDescending(r=>r.at).FirstOrDefault();
+            if(latest!=null)modeBox.SelectedItem=latest.mode;
+            reloadMarks(null);
         };
         when.ValueChanged+=(o,e)=>show();
         Action load=()=>{
             try{
-                notes=Tracking.Repairs();
+                notes=Tracking.History(Tracking.RepairFile);
                 rounds=Tracking.Rounds(Recorder.DefaultRoot).ToArray();app.Items.Clear();
                 app.Items.AddRange(rounds.OrderByDescending(r=>r.at).Select(r=>r.name).Distinct().ToArray());
                 if(app.Items.Count>0)app.SelectedIndex=0;else show();
             }catch(Exception ex){box.Set(new Tracking.Round[0],DateTime.UtcNow,ex.Message);}
         };
-        bar.Controls.Add(app);bar.Controls.Add(modeBox);bar.Controls.Add(when);bar.Controls.Add(statusBox);
+        bar.Controls.Add(app);bar.Controls.Add(modeBox);bar.Controls.Add(marks);bar.Controls.Add(when);bar.Controls.Add(statusBox);
         bar.Controls.Add(Command("保存修复标记",()=>{
             if(app.SelectedIndex<0)return;
-            Tracking.Repair(app.Text,when.Value,action,statusBox.Text);notes=Tracking.Repairs();
+            if(when.Value>DateTime.Now)throw new IOException("请选择实际发生的变更时间。");
+            Tracking.Repair(app.Text,when.Value,action,statusBox.Text);notes=Tracking.History(Tracking.RepairFile);
+            reloadMarks(when.Value);
             notice="已保存 · "+statusBox.Text;show();
         },true));bar.Controls.Add(pill);bar.Controls.Add(Command("刷新",load));
         var page=ToolPage(tabs,"游戏与修复追踪",box,bar);

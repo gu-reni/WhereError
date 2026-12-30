@@ -84,17 +84,19 @@ internal sealed class GameArchive {
 // Shared by the embedded diagnosis page and the report dialog. Expand just the selected chart.
 internal sealed class ReportEpisodes {
     readonly GameArchive game;
+    readonly int brief;
     readonly string[] sections;
     internal readonly string[] labels;
     internal int Count {get{return labels.Length;}}
     internal ReportEpisodes(string path,string text){
         if(GameArchive.IsGame(path)){
             game=new GameArchive(text);
+            brief=game.entries.Count(e=>GameArchive.Key(e).Contains(ProcessTraffic.Short));
             labels=game.entries.Select((s,i)=>GameArchive.Label(s,game.entries.Count-i)).ToArray();
         }else{
             sections=string.IsNullOrEmpty(text)?new string[0]:FaultChart.Daily(path)?RunReports.Sections(text):new[]{text};
             labels=sections.Select(GameArchive.First).ToArray();
         }
     }
-    internal string this[int i] {get{return game==null?sections[i]:game.Render(i);}}
+    internal string this[int i] {get{return game==null?sections[i]:game.Render(i)+(brief>0?"\r\n本场单次短停顿　"+brief+" 次。":"");}}
 }

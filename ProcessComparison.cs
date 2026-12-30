@@ -11,7 +11,7 @@ internal sealed class ProcessComparison {
     internal sealed class Rate {internal double cpu,disk;}
     internal sealed class Window {
         internal PagingEvidence paging;
-        internal long game,at,incident; internal int pid; internal bool slow,deep,updated;
+        internal string mode;internal long game,at,incident,focus; internal int pid; internal bool slow,deep,updated;
         internal Dictionary<string,Rate> rates=new Dictionary<string,Rate>();
     }
     [DllImport("ntdll")] static extern int NtQuerySystemInformation(int kind,IntPtr buffer,int length,out int used);
@@ -76,20 +76,26 @@ internal sealed class ProcessComparison {
     internal string PagingReport(Window w){
         if(w==null || w.paging==null)return PagingEvidence.Absent;
         w.paging.background=w.rates.Values.Select(r=>r.disk).DefaultIfEmpty(-1).Max();
-        return w.paging.Explain(recent.Where(v=>v.game==w.game && v.pid==w.pid && v.deep==w.deep && Math.Abs(v.at-w.at)<=TimeSpan.TicksPerMinute*30));
+        return w.paging.Explain(recent.Where(v=>Comparable(v,w)));
     }
-    internal string Later(Window w){
-        var last=recent.LastOrDefault(v=>v.slow && v.game==w.game && v.pid==w.pid && v.deep==w.deep && v.at<=w.at);
-        if(last==null || last.updated || last.paging==null || !last.paging.Complete ||
-            recent.Count(v=>!v.slow && v.game==w.game && v.pid==w.pid && v.deep==w.deep && v.at>last.at &&
-                v.paging!=null && v.paging.Complete)<3)return null;
-        last.updated=true;w.incident=last.incident;
-        return PagingReport(last);
+    static bool Comparable(Window v,Window w){
+        return v.game==w.game && v.pid==w.pid && v.focus==w.focus && v.mode==w.mode &&
+            v.deep==w.deep && Math.Abs(v.at-w.at)<=TimeSpan.TicksPerMinute*30;
+    }
+    internal Dictionary<string,string> LaterAll(Window w){
+        Dictionary<string,string> updates=null;
+        foreach(var bad in recent){
+            if(!bad.slow || bad.updated || !Comparable(bad,w) || bad.incident<=0 || bad.paging==null || !bad.paging.Complete)continue;
+            if(recent.Count(v=>!v.slow && Comparable(v,bad) && v.at>bad.at && v.paging!=null && v.paging.Complete)<3)continue;
+            if(updates==null)updates=new Dictionary<string,string>();
+            updates[bad.incident.ToString()]=PagingReport(bad);bad.updated=true;
+        }
+        return updates;
     }
     internal string Observe(Window w){
         recent.Enqueue(w);
         while(recent.Count>40 || recent.Peek().at<w.at-TimeSpan.TicksPerMinute*30)recent.Dequeue();
-        var same=recent.Where(v=>v.game==w.game && v.pid==w.pid && v.deep==w.deep && Math.Abs(v.at-w.at)<=TimeSpan.TicksPerMinute*30).ToArray();
+        var same=recent.Where(v=>Comparable(v,w)).ToArray();
         var bad=same.Where(v=>v.slow).ToArray();var good=same.Where(v=>!v.slow).ToArray();
         if(!w.slow && (bad.Length<2 || good.Length!=3))return null;
         if(!w.slow)w.incident=bad.Last().incident;

@@ -27,7 +27,7 @@ internal static class FaultPackage {
             if(model.marker!=default(DateTime))report.AppendLine("选中事件　标线为 0 秒"+(model.spanEnd>model.marker?"，恢复于 +"+(model.spanEnd-model.marker).TotalSeconds.ToString("0.###")+" 秒":""));
             foreach(Match row in Regex.Matches(raw,@"(?m)^整卡通道 \d+　(?:显存 # / # MiB，共享 # MiB，负载 #%|热限制 #，温度 # °C，频率 # MHz，负载 #%)。\r?$".Replace("#",@"(?:\d+(?:\.\d+)?|未知)")))
                 report.AppendLine(row.Value.TrimEnd());
-            if(raw.Contains("采样模式　"))report.AppendLine(raw.Contains("采样模式　深度")?"采样模式　深度":"采样模式　日常");
+            foreach(Match mode in Regex.Matches(raw,@"(?m)^采样模式　(?:日常|深度|常规|游戏增强|异常增强|手动深度|历史混合)\r?$"))report.AppendLine(mode.Value.Trim());
             int missing=Regex.Matches(raw,@"(?m)^.{23} 至 .{23}　(?:无覆盖记录，状态未知|采集丢失|采集失败)\r?$").Count;
             int planned=Regex.Matches(raw,@"(?m)^.{23} 至 .{23}　计划内未采样\r?$").Count;
             int valid=Regex.Matches(raw,@"(?m)^.{23} 至 .{23}　已采样，(?:发现帧异常|未发现帧异常)\r?$").Count;
@@ -53,6 +53,9 @@ internal static class FaultPackage {
         foreach(Match m in Regex.Matches(raw,@"(?m)^(?:异常代码\s+|[^\r\n]{0,48}停止码\s+)(?:0x)?([a-fA-F0-9]{1,8})\b").Cast<Match>().GroupBy(m=>m.Groups[1].Value).Select(g=>g.First()))
             report.AppendLine((model.machine?"停止码":"异常代码")+"　0x"+m.Groups[1].Value);
         if(raw.Contains(GameArchive.Legacy))report.AppendLine("本次只保留摘要，缺少独立现场。");
+        foreach(Match disk in Regex.Matches(raw,@"(?m)^存储线索　(?:存储请求超时或重置|磁盘 I/O 重试|磁盘意外移除|设备报告坏块|磁盘 I/O 异常) #\d+，前 30 秒 \d+ 次，最近距标线 \d+(?:\.\d+)? 秒。"))
+            report.AppendLine(disk.Value+"不能单独证明存储导致卡顿。");
+        foreach(Match total in Regex.Matches(raw,@"(?m)^本场单次短停顿　\d+ 次。\r?$"))report.AppendLine(total.Value.Trim());
         if(raw.Contains(ProcessTraffic.Short))report.AppendLine("单次明显停顿，未确认根因。");
         if(raw.Contains("应用帧提交波动"))report.AppendLine("触发线索　应用帧提交间隔波动。");
         if(raw.Contains("网络探测波动"))report.AppendLine("触发线索　两个公网目标连续出现波动。");

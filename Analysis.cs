@@ -121,7 +121,7 @@ internal static class Analysis {
         if(bug==null && !recovery.Any(e=>e.id==86))b.AppendLine("Windows 确认异常中断，当前证据无法判定供电、过热或驱动故障。");
         return b.ToString().TrimEnd();
     }
-    static string WheaDevice(Fact e){
+    internal static string WheaDevice(Fact e){
         if(e.fields==null)return null;
         var parts=new List<string>();
         foreach(var field in new[]{"PrimaryDeviceName","Segment","Bus","Device","Function"}){
@@ -140,6 +140,7 @@ internal static class Analysis {
         b.AppendLine("发现异常的启动时间："+Stamp(boot)+"。");
         var nearby=history.Where(e=>interruption.HasValue && e.time<=interruption.Value &&
             interruption.Value-e.time<=TimeSpan.FromMinutes(5) && (!prior.HasValue || e.time>=prior.Value)).OrderByDescending(e=>e.time).ToList();
+        b.AppendLine(FaultContext.Interruption(recovery,history,samples,interruption,boot));
         var display=nearby.FirstOrDefault(e=>e.provider=="Display" && e.id==4101);
         if(display!=null)b.AppendLine("有迹象：估计中断前 "+Seconds(interruption.Value-display.time)+" 秒显示驱动超时并恢复（4101），无法仅凭恢复事件确认原因。");
         var whea=nearby.Where(e=>e.provider=="Microsoft-Windows-WHEA-Logger").ToList();
@@ -229,6 +230,14 @@ internal static class Analysis {
             }
         }
         var history=recordedHistory??(starts.Count==0?new List<Fact>():Events(prior,boot.AddSeconds(-3),"Provider[@Name='Microsoft-Windows-WHEA-Logger'] or (Provider[@Name='Display'] and EventID=4101)",100));
+        if(recordedHistory==null && starts.Count>0){
+            string reason;var end=ResolveTime(recovery,samples,boot,prior,out reason);
+            if(end.HasValue)try{
+                DateTime from=end.Value.AddMinutes(-5);if(from<prior)from=prior;
+                history.AddRange(Events(from,end.Value,FaultContext.StorageFilter+" or (Provider[@Name='Microsoft-Windows-Resource-Exhaustion-Detector'] and EventID=2004)",100));
+                history.AddRange(Events(from,end.Value,"Provider[@Name='Application Hang'] and EventID=1002",30,"Application"));
+            }catch(EventLogException){}catch(UnauthorizedAccessException){}
+        }
         if(recordedHistory==null && recovery.Any(e=>e.code!=0)){
             try{
                 var appWer=Events(boot,boot.AddMinutes(15),"Provider[@Name='Windows Error Reporting'] and EventID=1001",100,"Application");
@@ -241,6 +250,11 @@ internal static class Analysis {
         string reports=Directory.CreateDirectory(Path.Combine(root,"reports")).FullName;
         string path=Path.Combine(reports,RunReports.FileStamp(boot)+"_启动时发现上次异常中断_整机诊断报告_"+Recorder.BootKey(boot)+".txt");
         var body=new StringBuilder(Report(recovery,history,samples,damaged,boot,starts.Count==0?(DateTime?)null:prior));
+        if(starts.Count>0 && history.Any(e=>e.provider=="Microsoft-Windows-WHEA-Logger" && WheaDevice(e)!=null)){
+            string reason;var end=ResolveTime(recovery,samples,boot,prior,out reason);
+            if(end.HasValue)try{body.Append(FaultContext.Baseline(Tracking.Rounds(root),history,prior,end.Value));}
+            catch(IOException){body.AppendLine("历史窗口读取失败。");}catch(UnauthorizedAccessException){body.AppendLine("历史窗口不可读。");}
+        }
         body.AppendLine().AppendLine(CompareReboots(reports,path,body.ToString()));
         if(dir!=null){
             string checkpoint=Path.Combine(dir,RunReports.Checkpoint);

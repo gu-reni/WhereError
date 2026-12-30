@@ -16,6 +16,8 @@ public sealed class FrameScene {
     internal int candidatePid;
     internal long focusEpoch,candidateStart;
     internal bool rendering;
+    public string mode {get;set;} public string nextMode {get;set;}
+    public long focusSince {get;set;}
     public long baselineFrom {get;set;}
     public double peakMs {get;set;}
     public bool concentrated {get;set;}
@@ -33,6 +35,7 @@ public sealed class TrafficWindow {
     public FrameScene scene {get;set;}
     public string comparison {get;set;}
     public string paging {get;set;}
+    public Dictionary<string,string> updates {get;set;}
     public long controlFor {get;set;}
     public long frameEndUtc {get;set;}
     public long frameProcessStart {get;set;}
@@ -163,7 +166,7 @@ internal static class ProcessTraffic {
             }
         }}catch(InvalidOperationException){}catch(ArgumentException){}catch(Win32Exception){}
     }
-    internal static void MeasureFrames(WaitHandle stop,TrafficWindow result,PagingProbe probe,bool deep=false,long since=0){
+    internal static void MeasureFrames(WaitHandle stop,TrafficWindow result,PagingProbe probe,bool deep=false,long since=0,string mode=null){
         var scene=result.scene=new FrameScene{from=DateTime.UtcNow.Ticks,state="采集失败"};
         int console=unchecked((int)WTSGetActiveConsoleSessionId());
         var initial=console>=0?ForegroundTracker.Read(console):null;
@@ -201,7 +204,7 @@ internal static class ProcessTraffic {
         bool sameFocus=haveFocus && finalFocus!=null && finalFocus.Item1==initial.Item1 && finalFocus.Item2==initial.Item2 && initial.Item2<=window.start;
         if(sameFocus && initialStart>0 && initialStart==scene.candidateStart && scene.app!=null){
             scene.candidatePid=initial.Item1;
-            scene.focusEpoch=initial.Item2;
+            scene.focusSince=scene.focusEpoch=initial.Item2;
             scene.baselineFrom=Math.Max(since,initial.Item2);
         }
         if(window.status!=null || capped){scene.state="采集丢失";return;}
@@ -231,15 +234,6 @@ internal static class ProcessTraffic {
                 string reason;
                 string evidence=FrameEvidence(chain.Value,paired,out begin,out end,out reason);
                 if(reason!=null && evidence==null)scene.state=reason;
-                if(evidence!=null && evidence.StartsWith(Short)){
-                    scene.gameStart=proc.StartTime.ToUniversalTime().Ticks;
-                    scene.state=Short;
-                    result.frameUtc=DateTime.FromFileTimeUtc(begin).Ticks;
-                    result.frameEndUtc=DateTime.FromFileTimeUtc(end).Ticks;
-                    result.framePid=proc.Id;result.frameProcessStart=scene.gameStart;
-                    result.frameEvidence=name+"（PID "+proc.Id+"） "+evidence;
-                    break;
-                }
                 bool normal=false;
                 if(evidence==null && paired){
                     var gaps=chain.Value.Zip(chain.Value.Skip(1),(a,b)=>(b-a)/10000.0).OrderBy(g=>g).ToArray();
@@ -254,11 +248,11 @@ internal static class ProcessTraffic {
                     var w=paired?ProcessComparison.Delta(initialCounts,finalCounts,counterClock.Elapsed.TotalSeconds,proc.Id,paging):null;
                     if(evidence!=null)scene.peakMs=(end-begin)/10000.0;
                     scene.concentrated=w!=null && w.paging!=null && w.paging.Paging;
-                    if(w!=null){w.deep=deep;w.pid=proc.Id;w.game=proc.StartTime.ToUniversalTime().Ticks;w.at=window.end;w.slow=evidence!=null;if(w.slow)w.incident=DateTime.FromFileTimeUtc(begin).Ticks;}
+                    if(w!=null){w.mode=mode;w.focus=scene.focusSince;w.deep=deep;w.pid=proc.Id;w.game=proc.StartTime.ToUniversalTime().Ticks;w.at=window.end;w.slow=evidence!=null;if(w.slow)w.incident=DateTime.FromFileTimeUtc(begin).Ticks;}
                     scene.processState=w!=null?1:2;
                     scene.pagingState=w!=null && w.paging!=null && w.paging.Complete?1:2;
                     if(normal){control=w;if(!uncertain)scene.state="已采样，未发现帧异常";continue;}
-                    scene.state="已采样，发现帧异常";
+                    scene.state=evidence.StartsWith(Short)?Short:"已采样，发现帧异常";
                     result.paging=PagingEvidence.Absent;
                     result.comparison=w==null?"本窗口缺少可比的前台进程计数。":comparison.Observe(w);
                     if(w!=null)result.paging=comparison.PagingReport(w);
@@ -269,6 +263,7 @@ internal static class ProcessTraffic {
                 result.framePid=proc.Id;
                 result.frameProcessStart=proc.StartTime.ToUniversalTime().Ticks;
                 result.frameEvidence=name+"（PID "+proc.Id+"） "+evidence;
+                if(evidence.StartsWith(Short))break;
                 // Preserve peak intervals per 100 ms only for a detected incident.
                 var points=chain.Value.Zip(chain.Value.Skip(1),(a,b)=>new {time=b,ms=(b-a)/10000.0})
                     .GroupBy(v=>v.time/1000000).Select(g=>g.OrderByDescending(v=>v.ms).First());
@@ -280,8 +275,8 @@ internal static class ProcessTraffic {
             if(uncertain){if(scene.state!=Edge)scene.state="有效帧不足";scene.gameStart=0;scene.pagingState=scene.processState=0;}
             else if(control!=null){
                 result.comparison=comparison.Observe(control);
-                result.paging=comparison.Later(control);result.controlFor=control.incident;
-                if(result.comparison!=null || result.paging!=null){result.framePid=control.pid;result.frameProcessStart=control.game;}
+                result.updates=comparison.LaterAll(control);result.controlFor=control.incident;
+                if(result.comparison!=null || result.updates!=null){result.framePid=control.pid;result.frameProcessStart=control.game;}
             }
         }
     }

@@ -116,36 +116,39 @@ internal sealed class StutterReports {
     }
     long lastControl;
     void RefreshComparison(TrafficWindow t){
-        if(t==null || t.scene==null || t.scene.to<=lastControl || t.frameEvidence!=null || (t.comparison==null && t.paging==null) || t.frameProcessStart<=0)return;
-        lastControl=t.scene.to;
+        if(t==null || t.scene==null || t.scene.to<=lastControl || t.frameEvidence!=null ||
+            (t.comparison==null && t.updates==null) || t.frameProcessStart<=0)return;
         string file=GamePath(t);
-        if(!File.Exists(file))return;
-        string raw=RunReports.Read(file);
-        var archive=new GameArchive(raw);
-        int index=archive.entries.FindIndex(e=>e.Contains("进程对照　") &&
-            (t.controlFor==0 || e.Contains(Span+Local(t.controlFor))) &&
-            !e.Contains("采样模式　"+(t.scene.deep?"日常":"深度")));
-        if(index<0)return;
-        Func<string,string> update=content=>{
-            string note="";
-            if(t.paging!=null && !content.Contains("后续内存对照　")){
-                var rows=t.paging.Split('\n');
-                note+="\r\n后续内存对照　"+rows[0].Split('｜')[0].Replace(PagingEvidence.Prefix,"")+"　"+
-                    (rows.FirstOrDefault(l=>l.StartsWith("内存对照　"))??"").Trim().Replace("内存对照　","");
-            }
-            if(t.comparison!=null && !content.Contains("后续进程对照\r\n"))note+="\r\n后续进程对照\r\n进程对照　"+t.comparison;
-            int pos=content.IndexOf("\r\n前两分钟",StringComparison.Ordinal);
-            return pos<0?content+note:content.Insert(pos,note);
+        if(!File.Exists(file) || ReportFiles.Deleted(root,file))return;
+        var archive=new GameArchive(RunReports.Read(file));
+        var additions=new Dictionary<int,string>();
+        Action<long,string> add=(at,note)=>{
+            int n=archive.entries.FindIndex(e=>e.Contains("进程对照　") &&
+                (at==0 || e.Contains(Span+Local(at))) &&
+                (t.scene.mode==null || e.Contains("采样模式　"+t.scene.mode+"\r\n")));
+            if(n<0 || archive.entries[n].Contains(note))return;
+            string old;additions.TryGetValue(n,out old);additions[n]=old+"\r\n"+note;
         };
-        string changed=update(archive.entries[index]);
-        if(changed==archive.entries[index])return;
-        archive.entries[index]=changed;
-        List<GameReport> queue;
-        if(pending.TryGetValue(file,out queue)){
-            var latest=queue.LastOrDefault(g=>g.key==GameArchive.Key(changed));
-            if(latest!=null)latest.head=update(latest.head);
+        if(t.updates!=null)foreach(var pair in t.updates){
+            long tick;if(!long.TryParse(pair.Key,out tick) || tick<=0 || tick>t.scene.to)continue;
+            string[] rows=pair.Value.Split('\n');
+            add(tick,"后续内存对照　"+rows[0].Split('｜')[0].Replace(PagingEvidence.Prefix,"")+"　"+
+                (rows.FirstOrDefault(l=>l.StartsWith("内存对照　"))??"").Trim().Replace("内存对照　",""));
         }
-        ReportFiles.Publish(root,file,archive.Save());
+        if(t.comparison!=null)add(t.controlFor,"后续进程对照\r\n进程对照　"+t.comparison);
+        List<GameReport> queue;pending.TryGetValue(file,out queue);
+        foreach(var pair in additions){
+            Func<string,string> update=entry=>{
+                int pos=entry.IndexOf("\r\n前两分钟",StringComparison.Ordinal);
+                return pos<0?entry+pair.Value:entry.Insert(pos,pair.Value);
+            };
+            string entryText=archive.entries[pair.Key];
+            var waiting=queue==null?null:queue.FirstOrDefault(g=>g.key==GameArchive.Key(entryText));
+            if(waiting!=null)waiting.head=update(waiting.head);
+            archive.entries[pair.Key]=update(entryText);
+        }
+        if(additions.Count>0)ReportFiles.Publish(root,file,archive.Save());
+        lastControl=t.scene.to;
     }
     void Fill(GameReport g,GameArchive archive,string network,bool done,DateTime now){
         int i=archive.entries.FindIndex(e=>GameArchive.Key(e)==g.key);
@@ -192,15 +195,21 @@ internal sealed class StutterReports {
         string head="WhereError · 游戏会话　最近卡顿 "+Local(t.frameUtc)+"　"+first.Split(new[]{"（PID "},StringSplitOptions.None)[0]+"\r\n"+
             "卡顿记录　"+interval+"　"+ms+" ms　"+first+"\r\n本次现场\r\n应用帧提交波动　"+t.frameEvidence+
             "\r\n"+Span+interval+"\r\n最长帧间隔 "+ms+" ms\r\n";
+        head+="采样模式　"+Tracking.Mode(t.scene)+"\r\n";
+        if(root==Recorder.DefaultRoot){
+            string disk=FaultContext.CheckDisk(at);
+            if(disk!="")head+=disk+"\r\n";
+        }
         if(compact){
-            archive.entries.Insert(0,head+"短停顿摘要　前台与前后帧已确认，仅保留区间和基线，不计入旧版卡顿率。");
+            archive.entries.Insert(0,head+"短停顿摘要　前台与前后帧已确认，不计入旧版卡顿率。\r\n"+
+                (t.paging??PagingEvidence.Absent)+"\r\n进程对照　"+(t.comparison??"缺少同期进程计数。"));
             ReportFiles.Publish(root,file,archive.Save());
             if(queue!=null)queue.RemoveAll(g=>now>=g.at.AddSeconds(140));
             return;
         }
         var samples=new List<Sample>();var scenes=new List<FrameScene>();
         ReadWindow(at.AddMinutes(-2),at,sessionDir,samples,scenes,recentRows);lastUse=at;
-        head+="采样模式　"+(t.scene!=null && t.scene.deep?"深度":"日常")+"\r\n"+
+        head+=
             Bottleneck.Graphics(samples,t.scene,t.frameUtc)+"\r\n";
         head+=(t.paging??PagingEvidence.Absent)+"\r\n进程对照　"+(t.comparison??"此记录没有可用的进程对照。")+"\r\n"+extra+
             "\r\n帧探测为间歇采样，次数仅代表观测到异常的窗口数。加载或暂停也可能使帧提交中断。\r\n前两分钟\r\n"+archive.Compact(DescribeWindow(at.AddMinutes(-2),at,network,samples,scenes));

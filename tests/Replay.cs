@@ -54,7 +54,7 @@ internal static class Replay {
             return;
         }
         if(args.Length==2 && args[0]=="dump-read")Environment.Exit(DumpReader.Output(args[1]));
-        if(args.Length==2 && (args[0]=="v24-previews" || args[0]=="v23-previews" || args[0]=="v22-previews" || args[0]=="v21-previews")){
+        if(args.Length==2 && (args[0]=="v25-previews" || args[0]=="v24-previews" || args[0]=="v23-previews" || args[0]=="v22-previews" || args[0]=="v21-previews")){
             Application.EnableVisualStyles();
             var root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WE-preview-"+Guid.NewGuid())).FullName;
             try{
@@ -64,7 +64,8 @@ internal static class Replay {
                 if(Recorder.DefaultRoot!=root || Tracking.Folder!=root)throw new InvalidOperationException("演示目录未隔离");
                 using(var page=new Dashboard(false)){
                     page.ShowInTaskbar=false;page.Show();
-                    if(args[0]=="v24-previews"){
+                    if(args[0]=="v25-previews")page.Release25(args[1],root);
+                    else if(args[0]=="v24-previews"){
                         Directory.CreateDirectory(args[1]);
                         page.Release22(args[1],root,true);
                         page.Release23(args[1],root,true);
@@ -129,6 +130,7 @@ internal static class Replay {
         PagingRules();
         Stage24();
         Stage24Analysis();
+        Stage25();
         LongSession();
         var compareActivity=new ProcessComparison();string finding=null;
         for(int i=0;i<5;i++){
@@ -456,6 +458,80 @@ internal static class Replay {
         var last=DateTime.UtcNow;
         return Enumerable.Range(0,6).Select(i=>new NetRound{at=last.AddSeconds((i-5)*5),hasRoute=true,comparable=true,gateway=gw,first=a,second=b}).ToArray();
     }
+    static void Stage25(){
+        string root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"WE25-"+Guid.NewGuid())).FullName;
+        try{
+            var at=DateTime.Today.AddDays(2).AddSeconds(-20).ToUniversalTime();
+            var start=at.AddMinutes(-5);
+            var history=new ProcessComparison();var monitor=new StutterReports(root);
+            var none=new NetRound[0];
+            Func<int,ProcessComparison.Window> window=i=>new ProcessComparison.Window{
+                at=at.AddSeconds(i*15+2).Ticks,game=start.Ticks,pid=35,focus=start.Ticks,mode=Tracking.Game,
+                slow=i<3,incident=i<3?at.AddSeconds(i*15).Ticks:0,
+                paging=new PagingEvidence{total=12288,available=i<3?148:3000,seconds=4,reads=i<3?310:2,
+                    input=i<3?6000:12,output=390,latency=48,faults=i<3?370:2}};
+            for(int i=0;i<3;i++){
+                var w=window(i);
+                var scene=new FrameScene{app="Example",from=w.at-40000000,to=w.at,gameStart=w.game,peakMs=350,
+                    mode=w.mode,focusSince=w.focus,state=ProcessTraffic.Short,pagingState=1,concentrated=true};
+                Tracking.Record(root,scene);Tracking.Record(root,scene);
+                string compare=history.Observe(w);
+                monitor.Observe(new DateTime(w.at,DateTimeKind.Utc),none,new TrafficWindow{scene=scene,
+                    frameUtc=w.incident,frameEndUtc=w.incident+3500000,frameProcessStart=w.game,framePid=35,
+                    frameEvidence="Example（PID 35） "+ProcessTraffic.Short,paging=history.PagingReport(w),comparison=compare});
+            }
+            var rows=Tracking.Rounds(root).ToArray();
+            Check(rows.Length==3 && rows.All(r=>r.brief && !r.bad && r.mode==Tracking.Game) &&
+                Tracking.BriefStats(rows).Contains("3 次") && Tracking.Stats(rows).Contains("暂无有效"),"short windows deduplicate separately from historical rate");
+            var archive=ReportFiles.Reports(root).Single();
+            var local=at.ToLocalTime();
+            Check(SymptomReport.Overlaps(archive,local.AddSeconds(25),local.AddMinutes(1)) &&
+                !SymptomReport.Overlaps(archive,local.AddDays(1),local.AddDays(2)),"lazy session bounds span midnight");
+            var other=window(3);other.mode=Tracking.Burst;history.Observe(other);
+            other=window(4);other.focus++;history.Observe(other);
+            Dictionary<string,string> updates=null;
+            for(int i=5;i<=7;i++){
+                var good=window(i);history.Observe(good);updates=history.LaterAll(good);
+                if(i<7)Check(updates==null,"exclude incident burst and switched foreground "+i);
+            }
+            Check(updates!=null && updates.Count==3 && history.LaterAll(window(8))==null,"all three incidents receive one later comparison");
+            var control=new TrafficWindow{framePid=35,frameProcessStart=start.Ticks,scene=new FrameScene{to=window(7).at,mode=Tracking.Game},updates=updates};
+            var sent=Recorder.Decode(Recorder.Encode(new Sample{traffic=control})).traffic;
+            monitor.Observe(at.AddMinutes(2),none,sent);
+            var view=new ReportEpisodes(archive,RunReports.Read(archive));
+            Check(Enumerable.Range(0,3).All(i=>view[i].Contains("后续内存对照") && view[i].Contains("370 次")),"single archive retains initial and late evidence per event");
+            var safe=System.Text.Encoding.UTF8.GetString(FaultPackage.Build(archive,view[0],FaultChart.Parse(archive,view[0]),null,true)["诊断报告.txt"]);
+            Check(safe.Contains("本场单次短停顿　3 次") && safe.Contains("370 次") && !safe.Contains("Example"),"anonymous short count and selected evidence");
+            var repairs=Path.Combine(root,"repairs.tsv");
+            File.WriteAllText(repairs,"Example\t"+local.AddMinutes(-1).Ticks+"\t已解决");
+            Tracking.Repair("Example",local,"关浏览器","待验证",repairs);
+            Tracking.Repair("Example",local.AddSeconds(22),"暂停下载","待验证",repairs);
+            var marks=Tracking.History(repairs);
+            Check(marks.Length==3 && Tracking.Slice(rows,marks,"Example",Tracking.Game,at).Length==1,"legacy repair survives, both edges and crossing windows excluded");
+            var event1=new Fact{provider="Display",id=4101,time=at};
+            var disk=new Fact{provider="stornvme",id=129,time=at.AddSeconds(-2)};
+            var retry=new Fact{provider="disk",id=153,time=at.AddSeconds(10)};
+            var facts=new List<Fact>{event1,disk,retry};
+            Check(FaultContext.Disk(facts,at).Contains("重置 #129") && !FaultContext.Disk(facts,at).Contains("153"),"storage context ignores post-event retry");
+            var whea=new Fact{provider="Microsoft-Windows-WHEA-Logger",id=17,time=at.AddSeconds(-4),fields=new Dictionary<string,string>{
+                {"PrimaryDeviceName","PCI\\EXAMPLE"},{"ErrorSeverity","2"},{"Segment","0"},{"Bus","1"},{"Device","0"},{"Function","0"}}};
+            facts.Add(whea);
+            facts.Add(new Fact{provider=whea.provider,id=17,time=at.AddMinutes(-10),fields=whea.fields});
+            Check(FaultContext.Baseline(new[]{new Tracking.Round{at=at.AddMinutes(-10).AddSeconds(1),ms=4000}},facts,at.AddHours(-2),at).Contains("1/1"),"same identified device also appeared during smooth observation");
+            Check(FaultContext.Hardware(whea).Contains("已纠正") && FaultContext.Hardware(whea).Contains("上游桥") &&
+                FaultContext.Hardware(new Fact()).Contains("身份不足"),"WHEA location, severity and evidence boundary");
+            string text=FaultContext.Interruption(new List<Fact>(),facts,new List<Sample>(),at,at.AddHours(8));
+            Check(text.Contains("估计中断") && text.Contains("下次启动发现") && text.Contains("无法区分") && !text.Contains("重试"),"overnight interruption never attributes later errors");
+            string timeline=Health.Describe(event1)+"\r\n"+Health.Describe(disk);
+            string display=SymptomReport.Analyze("黑屏后恢复",local,root,"",timeline);
+            Check(display.Contains("最匹配记录") && display.Contains("无法确认实际黑屏") && !SymptomReport.Analyze("蓝屏",local,root,"",timeline).Contains("最匹配记录"),"driver recovery separated from blue screen");
+            string sleep=Health.Describe(new Fact{provider="Microsoft-Windows-Kernel-Power",id=42,time=at});
+            Check(SymptomReport.Analyze("整机无响应后重启",local,root,"",sleep).Contains("先排除睡眠"),"sleep is not a crash");
+            ReportFiles.Delete(root,ReportFiles.Id(root,archive));
+            monitor.Observe(at.AddMinutes(3),none,sent);
+            Check(!File.Exists(archive) && !SymptomReport.Analyze("游戏卡顿",local,root,"","").Contains("最匹配记录"),"lazy index and late controls respect deletion");
+        }finally{Directory.Delete(root,true);}
+    }
     static void Stage24Analysis(){
         var time=DateTime.UtcNow;
         var scene=new FrameScene{baselineFrom=time.AddMinutes(-1).Ticks,gameStart=time.AddMinutes(-5).Ticks};
@@ -490,8 +566,8 @@ internal static class Replay {
         Check(first.Contains("后台读写较多") && first.Contains("102 MiB/s") && !first.Contains("较强关联"),"background transfer weakens attribution");
         for(int i=0;i<6;i++){
             var good=new ProcessComparison.Window{at=i+2,game=3,pid=8,deep=i<3,paging=memory};
-            h.Observe(good);var late=h.Later(good);
-            if(i==5)Check(late!=null && late.Contains("流畅时也有") && good.incident==42 && h.Later(good)==null,"later baseline targets original event once");
+            h.Observe(good);var late=h.LaterAll(good);
+            if(i==5)Check(late!=null && late["42"].Contains("流畅时也有") && h.LaterAll(good)==null,"later baseline targets original event once");
             else Check(late==null,"insufficient same-mode baseline "+i);
         }
         string path="2026-12-06_10-00-00_自动卡顿线索.txt";
@@ -938,8 +1014,10 @@ internal sealed partial class Dashboard {
             File.WriteAllText(marker,"7");
             if(App.SetupCurrent(marker))throw new Exception("auto monitoring upgrade skipped");
             File.WriteAllText(marker,"8");
+            if(App.SetupCurrent(marker))throw new Exception("v2.4 upgrade skipped");
+            File.WriteAllText(marker,"9");
             if(!App.SetupCurrent(marker))throw new Exception("v2.4 reinstall loop");
-            Console.WriteLine("PASS v2.4 installation marker distinguishes v2.3");
+            Console.WriteLine("PASS v2.5 installation marker distinguishes v2.4");
             long end=DateTime.UtcNow.Ticks;
             var file=Path.Combine(root,"01.log");
             Func<int,int,string> line=(seconds,temp)=>Recorder.Encode(new Sample{utc=end-seconds*TimeSpan.TicksPerSecond,
@@ -1107,6 +1185,71 @@ internal sealed partial class Dashboard {
                 }
             }
         }finally{Directory.Delete(dir,true);}
+    }
+    internal void Release25(string output,string root){
+        refresh.Stop();Directory.CreateDirectory(output);
+        ClientSize=new Size(1260,686);running=true;lastReading=DateTime.UtcNow;
+        status.Text="正在后台记录";action.Text="暂停记录";action.Glyph=UiIcon.Pause;startup.Text="开机自启 · 已开启";
+        var at=new DateTime(2026,12,10,19,24,16,DateTimeKind.Local);
+        var utc=at.ToUniversalTime();var start=utc.AddMinutes(-12);
+        var demo=new StutterReports(root);
+        var p=new PagingEvidence{total=12288,available=218,input=6810,output=340,reads=312,seconds=4,
+            faults=326,latency=98,queue=3.2,commit=88,gameRead=14,background=1.2};
+        for(int i=2;i>=0;i--){
+            var tick=utc.AddSeconds(-15*i);
+            demo.Observe(tick.AddSeconds(4),new NetRound[0],new TrafficWindow{framePid=2048,frameProcessStart=start.Ticks,
+                frameUtc=tick.Ticks,frameEndUtc=tick.AddMilliseconds(350).Ticks,scene=new FrameScene{mode=Tracking.Game},
+                frameEvidence="ExampleGame（PID 2048） "+ProcessTraffic.Short+"。帧提交间隔中位数 16 ms，出现 1 次长帧，最长 350 ms。",
+                paging=p.Explain(new[]{new ProcessComparison.Window{paging=p,slow=true}}),comparison="仅有单个可比窗口，等待同一模式下的平稳样本。"});
+        }
+        Navigate(3,root);SetAttention(0);sampleState.Text="常规采样 5 秒 · 20:10:00";
+        Application.DoEvents();CaptureRelease(this,Path.Combine(output,"short.png"));
+        var pivot=at.Date.AddDays(-3).AddHours(18);
+        using(var log=new StreamWriter(Path.Combine(root,"games.tsv"))){
+            for(int d=0;d<8;d++){
+                var first=pivot.AddDays(d-4).AddHours(2).ToUniversalTime();
+                int spikes=new[]{4,6,3,3,1,0,1,2}[d];
+                for(int j=0;j<100;j++){
+                    bool brief=j>=90 && j<90+(d<4?5:1);
+                    log.WriteLine(string.Join("\t",first.AddSeconds(j*15+4).Ticks,first.Ticks,"ExampleGame",j<spikes?1:0,0,4000,
+                        brief?350:j<spikes?850-d*70:22,j<spikes?1:0,Tracking.Game,first.Ticks,brief?1:0));
+                }
+            }
+        }
+        Tracking.Repair("ExampleGame",pivot.AddDays(-5),"调整纹理质量","仍然存在");
+        Tracking.Repair("ExampleGame",pivot,"关闭浏览器","暂时改善");
+        ClientSize=new Size(1380,860);OpenTools(4);sampleState.Text="常规采样 5 秒 · 20:10:00";Application.DoEvents();
+        CaptureRelease(this,Path.Combine(output,"repairs.png"));
+        var recovery=utc.AddMinutes(15);
+        var dir=Directory.CreateDirectory(Path.Combine(root,"sessions",Recorder.BootKey(start))).FullName;
+        var points=new List<Sample>();
+        for(int i=-20;i<=20;i++){
+            var time=recovery.AddSeconds(i);
+            var scene=i==-4 || i==8?new FrameScene{app="ExampleGame",gameStart=start.Ticks,from=time.AddSeconds(-4).Ticks,
+                to=time.Ticks,state="已采样，未发现帧异常",foregroundAt=time.Ticks}:null;
+            points.Add(new Sample{utc=time.Ticks,scene=scene,metrics=new Dictionary<string,double>{{"CPU temperature C",58},{"GPU 0 temperature C",66}}});
+        }
+        File.WriteAllLines(Path.Combine(dir,points[0].utc+"-demo.log"),points.Select(Recorder.Encode));
+        ClientSize=new Size(1170,808);OpenTools(1);sampleState.Text="常规采样 5 秒 · 20:10:00";
+        var toolbar=tabs.SelectedTab.Controls.OfType<FlowLayoutPanel>().Single();
+        toolbar.Controls.OfType<ComboBox>().First().SelectedItem="黑屏后恢复";
+        toolbar.Controls.OfType<DateTimePicker>().Single().Value=recovery.ToLocalTime();
+        toolbar.Controls.OfType<TextBox>().Single().Text="ExampleGame.exe";
+        var box=tabs.SelectedTab.Controls.OfType<RoundedPanel>().Single().Controls.OfType<TextBox>().Single();
+        var display=new Fact{provider="Display",id=4101,time=recovery};
+        box.Text=SymptomReport.Analyze("黑屏后恢复",recovery.ToLocalTime(),root,"ExampleGame.exe",Health.Describe(display));
+        box.Select(0,0);Application.DoEvents();CaptureRelease(this,Path.Combine(output,"display.png"));
+        var stop=recovery.AddSeconds(42);var boot=stop.AddMinutes(2);
+        var facts=new List<Fact>{display,new Fact{time=stop.AddSeconds(-16),id=153,provider="disk"},
+            new Fact{time=stop.AddSeconds(-9),id=129,provider="stornvme"},new Fact{time=stop.AddSeconds(-6),id=1002,provider="Application Hang"}};
+        var path=Path.Combine(root,"reports",RunReports.FileStamp(boot)+"_启动时发现上次异常中断_整机诊断报告_演示.txt");
+        File.WriteAllText(path,Analysis.Report(new List<Fact>{new Fact{time=boot,id=6008,provider="EventLog",interruption=stop},
+            new Fact{time=boot,id=41,provider="Microsoft-Windows-Kernel-Power"}},facts,points,0,boot,start));
+        ReadReport(path,false);
+        using(var view=OwnedForms.Single()){
+            view.ClientSize=new Size(1030,632);Application.DoEvents();view.Refresh();Thread.Sleep(200);Application.DoEvents();
+            CaptureRelease(view,Path.Combine(output,"timeline.png"));
+        }
     }
     internal void Release23(string output,string root,bool v24=false){
         refresh.Stop();Directory.CreateDirectory(output);

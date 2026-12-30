@@ -40,7 +40,7 @@ internal sealed class SensorService : ServiceBase {
     void MeasureTraffic(PagingProbe probe){
         int pause;
         var automatic=new AutoMonitor();
-        bool priorDeep=false;long since=DateTime.UtcNow.Ticks;
+        string next=Tracking.Normal,previous=null;long since=DateTime.UtcNow.Ticks;
         do{
 
             TrafficWindow window;
@@ -49,15 +49,17 @@ internal sealed class SensorService : ServiceBase {
                 long now=DateTime.UtcNow.Ticks;
                 window=new TrafficWindow{start=now,end=now,status="进程流量统计暂不可用。"+e.Message};
             }
+            string mode=next;
             bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
-            if(deep!=priorDeep){since=DateTime.UtcNow.Ticks;priorDeep=deep;}
-            if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window,probe,deep,since);}catch(Exception e){Trace.WriteLine("帧采样暂不可用。"+e.Message);}
+            if(mode!=previous){since=DateTime.UtcNow.Ticks;previous=mode;}
+            if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window,probe,mode==Tracking.Deep,since,mode);}catch(Exception e){Trace.WriteLine("帧采样暂不可用。"+e.Message);}
             pause=automatic.Update(window.scene);
             if(deep)pause=1000;
+            next=deep?Tracking.Deep:pause==1000?Tracking.Burst:pause==7000?Tracking.Game:Tracking.Normal;
             if(window.scene!=null){
                 if(window.scene.to==0)window.scene.to=DateTime.UtcNow.Ticks;
                 window.scene.pauseFrom=DateTime.UtcNow.Ticks;
-                window.scene.deep=deep;
+                window.scene.mode=mode;window.scene.nextMode=next;window.scene.deep=mode==Tracking.Deep;
                 window.scene.pauseUntil=window.scene.pauseFrom+pause*TimeSpan.TicksPerMillisecond;
             }
             lastTraffic=window;

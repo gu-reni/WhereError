@@ -132,16 +132,18 @@ internal sealed class HealthSheet : Sheet {
 internal sealed class GameSheet : Sheet {
     sealed class Stats {
         internal int bad,count;
-        internal string start,phase,detail;
+        internal string start,phase,detail,brief;
         internal double Rate {get{return count==0?0:100d*bad/count;}}
         internal string Label {get{return count==0?"—":Rate.ToString("0.0")+"%";}}
-        internal Stats(Tracking.Round[] data){count=data.Length;bad=data.Count(r=>r.bad);}
+        internal Stats(Tracking.Round[] data){count=data.Count(r=>!r.brief);bad=data.Count(r=>r.bad && !r.brief);brief=Tracking.BriefStats(data);}
     }
     Stats before,after;
+    bool historical;
     Stats[] sessions=new Stats[0];
     string message="";
     internal void Set(Tracking.Round[] data,DateTime pivot,string note){
         message=note;
+        historical=data.Any(r=>r.mode==Tracking.Legacy);
         before=new Stats(data.Where(r=>r.at<pivot).ToArray());
         after=new Stats(data.Where(r=>r.at>=pivot).ToArray());
         before.detail=Tracking.Details(data.Where(r=>r.at<pivot).ToArray());
@@ -154,7 +156,7 @@ internal sealed class GameSheet : Sheet {
         AccessibleName=Tracking.Stats(data)+" "+Tracking.Compare(data,pivot);
         AutoScrollPosition=Point.Empty;Arrange();
     }
-    protected override int ContentHeight {get{return sessions.Length==0?140:448+sessions.Length*38;}}
+    protected override int ContentHeight {get{return sessions.Length==0?140:470+sessions.Length*38;}}
     Color Tone(double rate){return rate>=5?t.Danger:rate>=3?t.Badge:t.AccentTeal;}
     protected override void Draw(Graphics g){
         if(sessions.Length==0){
@@ -163,11 +165,11 @@ internal sealed class GameSheet : Sheet {
         int w=(W-150)/2;
         Summary(g,0,w,before,false);Summary(g,w+150,w,after,true);
         Card(g,w+12,0,126,124,t.AccentTeal,t.AccentTeal);
-        bool enough=before.count>=10 && after.count>=10;
+        bool enough=!historical && before.count>=10 && after.count>=10;
         double diff=after.Rate-before.Rate;
         Color ink=t.Dark?t.BrandInk:t.OnPrimary;
-        Line(g,enough?diff.ToString("+0.0;-0.0;0.0")+" pp":"样本不足",w+12,28,126,ink,18,true,true);
-        Line(g,enough?"卡顿占比"+(diff<0?"下降":diff>0?"上升":"持平"):"每侧需 10 个窗口",w+12,68,126,ink,11.5f,false,true);
+        Line(g,enough?diff.ToString("+0.0;-0.0;0.0")+" pp":historical?"仅供回看":"样本不足",w+12,28,126,ink,18,true,true);
+        Line(g,enough?"卡顿占比"+(diff<0?"下降":diff>0?"上升":"持平"):historical?"历史模式不可比":"每侧需 10 个窗口",w+12,68,126,ink,11.5f,false,true);
         Card(g,0,136,W,164);
         Line(g,"近期会话 · 卡顿窗口占比",16,148,W-240,t.TextPrimary,13.5f,true);
         Line(g,message,W-226,148,210,t.AccentTeal,12,true);
@@ -185,19 +187,20 @@ internal sealed class GameSheet : Sheet {
             using(var pen=new Pen(t.AccentTeal,P(1)){DashStyle=DashStyle.Dash})g.DrawLine(pen,P(mark),P(170),P(mark),P(268));
             Line(g,"修复时间线",mark-35,147,82,t.AccentTeal,11,true,true);
         }
-        Card(g,0,312,W,78);
+        Card(g,0,312,W,100);
         foreach(bool right in new[]{false,true}){
             int x=right?W/2+8:16;
             var info=(right?after:before).detail.Split('\n');
             Line(g,(right?"后　":"前　")+info[0].Trim(),x,318,W/2-20,t.TextPrimary,12,true);
             if(info.Length>1)Line(g,info[1],x,341,W/2-20,t.TextSecondary,12);
+            Line(g,(right?after:before).brief,x,362,W/2-20,t.TextPrimary,12);
         }
-        Line(g,"每场按首尾观测跨度折算，最短 1 分钟。变化仅供对照，不能证明因果。",16,362,W-32,t.TextMuted,11);
-        Card(g,0,400,W,ContentHeight-400);
+        Line(g,"按连续前台区间折算，每段至少 1 分钟。短停顿单列，变化不能证明因果。",16,384,W-32,t.TextMuted,11);
+        Card(g,0,422,W,ContentHeight-422);
         int a=W*34/100,b=W*53/100,c=W*74/100;
-        Line(g,"启动时间",16,411,a-16,t.TextMuted);Line(g,"阶段",a,411,84,t.TextMuted);
-        Line(g,"卡顿 / 有效窗口",b,411,c-b,t.TextMuted);Line(g,"卡顿占比",c,411,W-c,t.TextMuted);
-        int y=445;
+        Line(g,"启动时间",16,433,a-16,t.TextMuted);Line(g,"阶段",a,433,84,t.TextMuted);
+        Line(g,"卡顿 / 有效窗口",b,433,c-b,t.TextMuted);Line(g,"卡顿占比",c,433,W-c,t.TextMuted);
+        int y=467;
         foreach(var s in sessions){
             Line(g,s.start,16,y,a-16,t.TextSecondary);
             Pill(g,s.phase,a,y,66,s.phase=="修复后"?t.AccentTeal:t.TextMuted,s.phase=="修复后"?t.AccentTealSoft:t.SurfaceHover);

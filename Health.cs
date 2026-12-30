@@ -91,7 +91,7 @@ internal sealed class Health {
         }
         findings.Add("驱动快照　"+list.Length+" 项，版本变化见系统时间线");
     }
-    internal const string EventFilter="(Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and (EventID=19 or EventID=20)) or (Provider[@Name='Microsoft-Windows-Kernel-PnP'] and (EventID=219 or EventID=411)) or (Provider[@Name='Service Control Manager'] and (EventID=7031 or EventID=7045)) or (Provider[@Name='Display'] and EventID=4101) or Provider[@Name='Microsoft-Windows-WHEA-Logger'] or (Provider[@Name='Microsoft-Windows-Resource-Exhaustion-Detector'] and EventID=2004) or ((Provider[@Name='disk'] or Provider[@Name='storahci'] or Provider[@Name='stornvme']) and (EventID=7 or EventID=51 or EventID=129 or EventID=153 or EventID=157))";
+    internal const string EventFilter="(Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and (EventID=19 or EventID=20)) or (Provider[@Name='Microsoft-Windows-Kernel-PnP'] and (EventID=219 or EventID=411)) or (Provider[@Name='Service Control Manager'] and (EventID=7031 or EventID=7045)) or (Provider[@Name='Display'] and EventID=4101) or Provider[@Name='Microsoft-Windows-WHEA-Logger'] or (Provider[@Name='Microsoft-Windows-Resource-Exhaustion-Detector'] and EventID=2004) or "+FaultContext.StorageFilter;
     internal static string Describe(Fact e){
         string kind;
         switch(e.id){
@@ -102,8 +102,13 @@ internal sealed class Health {
             default:kind="存储设备异常";break;
         }
         if(e.provider.Contains("WHEA"))kind="硬件错误记录";
+        if(FaultContext.Storage(e))kind="存储设备异常";
+        if(e.provider=="Microsoft-Windows-Kernel-Power" && e.id==42)kind="进入睡眠";
+        if(e.provider=="Microsoft-Windows-Power-Troubleshooter" && e.id==1)kind="系统唤醒";
+        if(e.provider=="User32" && e.id==1074)kind="关机或重启请求";
+        if(e.provider=="EventLog" && e.id==6006)kind="日志服务停止";
         string detail=(e.detail??"").Replace('\r',' ').Replace('\n',' ');
-        return RunReports.Stamp(e.time)+"　"+kind+"　"+e.provider+" #"+e.id+"　"+detail.Substring(0,Math.Min(200,detail.Length));
+        return RunReports.Stamp(e.time)+"　"+kind+"　"+(FaultContext.Storage(e)?FaultContext.DiskKind(e.id)+" ":e.provider.Contains("WHEA")?FaultContext.Hardware(e):"")+e.provider+" #"+e.id+"　"+detail.Substring(0,Math.Min(200,detail.Length));
     }
     internal static string Timeline(string root,DateTime from,DateTime to){
         var rows=new List<string>();
@@ -112,7 +117,7 @@ internal sealed class Health {
             if(line.Length>=19 && DateTime.TryParseExact(line.Substring(0,19),"yyyy-MM-dd HH:mm:ss",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.AssumeLocal,out when) &&
                 when.ToUniversalTime()>=from && when.ToUniversalTime()<=to)rows.Add(line.TrimEnd());
         }
-        try{rows.AddRange(Analysis.Events(from,to,EventFilter,250).Select(Describe));}
+        try{rows.AddRange(Analysis.Events(from,to,EventFilter+" or "+FaultContext.PowerFilter,250).Select(Describe));}
         catch(Exception){rows.Add("系统事件日志无法读取");}
         try{
             var devices=Analysis.Events(from,to,"EventID=400 or EventID=410 or EventID=411 or EventID=420",300,"Microsoft-Windows-Kernel-PnP/Configuration");

@@ -46,7 +46,7 @@ internal sealed class DiagnosisView : Panel {
             form.Controls.Add(deep);
             var save=new FlatActionButton{Text="保存复测标记",Bounds=new Rectangle(P(326),P(220),P(154),P(38)),Variant=ActionStyle.Primary};
             form.Controls.AddRange(new Control[]{choice,when,save,
-                new Label{Text="选择已完成的一项改变和实际变更时间。保存会更新此游戏的修复标记。",Bounds=new Rectangle(P(18),P(10),P(462),P(46))},
+                new Label{Text="选择已完成的一项改变和实际变更时间。保存会新增此游戏的复测记录。",Bounds=new Rectangle(P(18),P(10),P(462),P(46))},
                 new Label{Text="仅记录，不修改系统。回到相同场景，前后各积累 10 个有效窗口后，在「游戏与修复追踪」查看同模式对比。",Bounds=new Rectangle(P(18),P(136),P(462),P(48))}});
             save.Click+=(o,e)=>{
                 if(when.Value>DateTime.Now){MessageBox.Show(form,"请选择已经发生的变更时间。");return;}
@@ -117,12 +117,17 @@ internal sealed class DiagnosisView : Panel {
         verify.Text="验证这个判断";
         if(candidates.Length>0){
             var items=candidates.Select(c=>c.Split('｜')).ToArray();
-            category.Text="初判 · "+(text.Contains("采样模式　深度")?"深度":"日常");
+            category.Text="初判 · "+(Tracking.Modes.FirstOrDefault(m=>text.Contains("采样模式　"+m))??(text.Contains("采样模式　深度")?"深度":"历史"));
             title.Text=Bottleneck.Summary(text);
             summary.Text=string.Join("\r\n",items.Select(p=>p[2]+"。"+p[3]+"。复测："+p[4]));
             var later=text.Split('\n').Where(l=>l.StartsWith("后续内存对照　") || l.StartsWith("整卡通道 ") || l.StartsWith("显卡对照　"));
             evidence.Body=string.Join("\r\n",items.Select(p=>p[1]+"　"+p[2]).Concat(facts));
             boundary.Body=string.Join("\r\n",later.Concat(items.Select(p=>p[3]+"。建议"+p[4]+"。")).Concat(limits));
+        }
+        string storage=text.Split('\n').FirstOrDefault(l=>l.StartsWith("存储线索　"));
+        if(storage!=null){
+            boundary.Body=storage.Trim()+"\r\n"+boundary.Body;
+            if(candidates.Length==0 && storage.Contains("#"))summary.Text=storage;
         }
         string selected=Chart.Controls.OfType<ComboBox>().Select(c=>c.Text).FirstOrDefault();
         FaultChart.Show(Chart,path,text);
@@ -135,7 +140,7 @@ internal sealed class DiagnosisView : Panel {
         readonly bool secondary;
         readonly Label heading;
         readonly TextBox body;
-        internal string Body {set{body.Text=value;body.Select(0,0);}}
+        internal string Body {get{return body.Text;}set{body.Text=value;body.Select(0,0);}}
         internal EvidenceCard(bool note){
             secondary=note;
             heading=new Label{Text=note?"证据边界说明":"现场证据",Font=UiTheme.Type(13.5f,true),Dock=DockStyle.Top};

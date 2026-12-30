@@ -157,7 +157,7 @@ internal static class FaultChart {
         while(host.Controls.Count>0)host.Controls[0].Dispose();
         var theme=UiPaint.Palette(host);host.Padding=new Padding(UiTheme.Px(host,12));host.BackColor=theme.Surface;host.ForeColor=theme.TextPrimary;
         if(model.marker==default(DateTime) || model.series.Count+model.timeouts.Count==0){
-            host.Controls.Add(new Label{Text=(model.marker==default(DateTime)?"":model.label+"　"+model.marker.ToString(Format)+"\r\n")+(text.Contains("短停顿摘要　")?"单次短停顿 · "+(model.spanEnd-model.marker).TotalMilliseconds.ToString("0.#")+" ms。只保留帧间隔和基线，未保存完整曲线。":"报告中缺少可绘制的时序采样。可在「报告原文」查看事件证据。"),Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});return;
+            host.Controls.Add(new Label{Text=(model.marker==default(DateTime)?"":model.label+"　"+model.marker.ToString(Format)+"\r\n")+(text.Contains("短停顿摘要　")?"单次短停顿 · "+(model.spanEnd-model.marker).TotalMilliseconds.ToString("0.#")+" ms。未保存完整曲线，可在详细报告中查看已采到的证据。":"报告中缺少可绘制的时序采样。可在「报告原文」查看事件证据。"),Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});return;
         }
         var chart=new Canvas(model){Dock=DockStyle.Fill};
         int padding=UiTheme.Px(host,12);
