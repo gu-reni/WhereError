@@ -20,7 +20,7 @@ internal static class FaultPackage {
         var model=new FaultChart.Plot{machine=source.machine,stutter=source.stutter,spanEnd=source.spanEnd,marker=source.marker,label=source.label};
         var csv=new StringBuilder("本地采样时间,指标,读数\r\n");
         var report=new StringBuilder("WhereError · 故障诊断报告\r\n");
-        string kind=model.machine?"整机异常中断":model.stutter?"自动卡顿":Path.GetFileName(path).Contains("无响应")?"软件无响应":"软件崩溃";
+        string kind=model.machine?"整机异常中断":model.stutter?"自动卡顿":Path.GetFileName(path).Contains("_软件启动失败_")?"软件启动失败":Path.GetFileName(path).Contains("无响应")?"软件无响应":"软件崩溃";
         report.AppendLine(kind).AppendLine(model.marker==default(DateTime)?"故障时间未知":model.label+"　"+model.marker.ToString(StutterReports.Clock));
         string original=raw;
         if(model.stutter){
@@ -140,7 +140,11 @@ internal static class FaultPackage {
         try{
             using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
                 using(var archive=new ZipArchive(stream,ZipArchiveMode.Create,true,Encoding.UTF8))
-                    foreach(var f in files)using(var entry=archive.CreateEntry(f.Key,CompressionLevel.Optimal).Open())entry.Write(f.Value,0,f.Value.Length);
+                    foreach(var f in files){
+                        var part=archive.CreateEntry(f.Key,CompressionLevel.Optimal);
+                        if(f.Key==IssuePackage.FileName)part.LastWriteTime=new DateTimeOffset(2000,1,1,0,0,0,TimeSpan.Zero);
+                        using(var entry=part.Open())entry.Write(f.Value,0,f.Value.Length);
+                    }
                 stream.Flush(true);
             }
             if(File.Exists(destination))File.Replace(temp,destination,null);else File.Move(temp,destination);
@@ -150,15 +154,20 @@ internal static class FaultPackage {
         var files=new Dictionary<string,byte[]>();
         using(var input=File.OpenRead(source)){
             if(input.Length>32*1024*1024)throw new InvalidDataException("故障包超过 32 MiB。");
+            var checks=PackageChecks.Directory(input);
             using(var zip=new ZipArchive(input,ZipArchiveMode.Read,false,Encoding.UTF8)){
                 if(zip.Entries.Count>3)throw new InvalidDataException("故障包文件数量异常。");
                 foreach(var entry in zip.Entries){
                     string name=entry.FullName;
-                    if((name!=Summary && name!=Samples && name!=ImageFile) || files.ContainsKey(name) || entry.Length>12*1024*1024)
+                    bool issue=name==IssuePackage.FileName;
+                    if((issue?zip.Entries.Count!=1 || entry.Length>IssuePackage.Limit:name!=Summary && name!=Samples && name!=ImageFile) ||
+                        !checks.ContainsKey(name) || files.ContainsKey(name) || entry.Length>12*1024*1024)
                         throw new InvalidDataException("故障包格式或大小不受支持。");
                     using(var stream=entry.Open())using(var reader=new BinaryReader(stream)){
                         var bytes=reader.ReadBytes((int)entry.Length);
                         if(bytes.Length!=entry.Length || stream.ReadByte()!=-1)throw new InvalidDataException("故障包数据不完整。");
+                        PackageChecks.Verify(bytes,checks[name]);
+                        if(issue)IssuePackage.Read(bytes);
                         if(name==ImageFile){
                             if(bytes.Length<24 || !bytes.Take(8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}))throw new InvalidDataException("曲线图片格式错误。");
                             for(int offset=16;offset<=20;offset+=4){
@@ -171,7 +180,7 @@ internal static class FaultPackage {
                 }
             }
         }
-        if(!files.ContainsKey(Summary) || !files.ContainsKey(Samples))throw new InvalidDataException("缺少诊断报告或采样表。");
+        if(!files.ContainsKey(IssuePackage.FileName) && (!files.ContainsKey(Summary) || !files.ContainsKey(Samples)))throw new InvalidDataException("缺少诊断报告或采样表。");
         return files;
     }
     internal static void Preview(Form owner,string path,string raw,FaultChart.Plot plot,string selected,Dictionary<string,byte[]> imported=null){

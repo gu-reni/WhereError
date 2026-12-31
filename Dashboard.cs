@@ -30,14 +30,17 @@ internal sealed partial class Dashboard : Form {
     string latestFile;
     long latestLength;
     DateTime lastReading;
-    bool startHidden;
+    bool startHidden,surfaceReady;
     internal Dashboard(bool enableFirstRun=true,bool trayOnly=false){
         startHidden=trayOnly;
-        BuildSurface();
+        using(var stream=typeof(Dashboard).Assembly.GetManifestResourceStream("mark.ico"))
+            trayMark=new Icon(stream,SystemInformation.SmallIconSize);
+        if(!trayOnly)EnsureSurface();
         var menu=new ContextMenuStrip();menu.Items.Add("打开 WhereError",null,(o,e)=>Reveal());
+        menu.Items.Add(RecentReview.Title,null,(o,e)=>ReviewRecent());
         menu.Items.Add("查看自动卡顿记录",null,(o,e)=>{Reveal();Navigate(3);});
         menu.Items.Add("移除后台服务…",null,(o,e)=>{
-            if(installed && MessageBox.Show("停止记录并移除开机自启和开始菜单快捷方式？历史数据将保留。","WhereError",MessageBoxButtons.YesNo)==DialogResult.Yes)Change("remove");
+            if(App.Exists() && MessageBox.Show("停止记录并移除开机自启和开始菜单快捷方式？历史数据将保留。","WhereError",MessageBoxButtons.YesNo)==DialogResult.Yes){EnsureSurface();Change("remove");}
         });
         menu.Items.Add("退出界面",null,(o,e)=>{exit=true;Close();});
         tray.Icon=trayMark;tray.Text="WhereError";tray.ContextMenuStrip=menu;tray.Visible=true;tray.DoubleClick+=(o,e)=>Reveal();
@@ -46,8 +49,13 @@ internal sealed partial class Dashboard : Form {
         Shown+=(o,e)=>{if(enableFirstRun && (!installed || !App.HasSensors()))BeginInvoke(new Action(()=>Change("install")));};
         FormClosed+=(o,e)=>{refresh.Dispose();tray.Dispose();trayMark.Dispose();};
     }
+    void EnsureSurface(){
+        if(surfaceReady)return;
+        surfaceReady=true;BuildSurface();
+    }
     protected override void SetVisibleCore(bool value){
         if(value && startHidden){startHidden=false;if(!IsHandleCreated)CreateHandle();value=false;}
+        if(value)EnsureSurface();
         base.SetVisibleCore(value);
     }
     protected override void WndProc(ref Message m){if(m.Msg==App.ShowWindowMessage && App.ShowWindowMessage!=0){Reveal();return;}base.WndProc(ref m);}
@@ -88,8 +96,8 @@ internal sealed partial class Dashboard : Form {
                 string recentCaption;
                 var paths=ReportFiles.Reports(Recorder.DefaultRoot).OrderByDescending(p=>Path.GetFileName(p),StringComparer.Ordinal).ToArray();
                 latestIncidentPath=FaultChart.Latest(paths,out recentCaption);
-                var recent=paths.OrderByDescending(FaultChart.Occurred).Take(8).ToArray();
-                ShowRecent(recent,recentCaption);
+
+                ShowRecent(recentCaption);
                 if(currentPage==3 && refreshDiagnosis!=null)refreshDiagnosis();
                 bool app=category.SelectedIndex==0;
                 string folder=Path.Combine(Recorder.DefaultRoot,"reports");
@@ -247,7 +255,16 @@ internal sealed partial class Dashboard : Form {
             TextBox brief=null;
             bool network=path==NetworkPath;
             bool stutter=Path.GetFileName(path).EndsWith("_自动卡顿线索.txt");
-            if(live && !network)window.Controls.Add(box);
+            if(live && !network){
+                var liveTabs=new TabControl{Dock=DockStyle.Fill};
+                var reading=new TabPage("阅读视图");
+                var raw=new TabPage("完整原文");raw.Controls.Add(box);
+                var formatted=new ReportReader(Theme,"当前运行报告",box.Text);
+                reading.Controls.Add(formatted);liveTabs.TabPages.Add(reading);liveTabs.TabPages.Add(raw);
+                box.TextChanged+=(o,e)=>{if(liveTabs.SelectedTab==reading)formatted.SetReport(box.Text);};
+                liveTabs.SelectedIndexChanged+=(o,e)=>{if(liveTabs.SelectedTab==reading)formatted.SetReport(box.Text);};
+                window.Controls.Add(liveTabs);
+            }
             else{
                 var tabs=new TabControl{Dock=DockStyle.Fill};
                 if(!live)graph=new TabPage("故障曲线");
@@ -261,6 +278,16 @@ internal sealed partial class Dashboard : Form {
                     brief=new TextBox{ReadOnly=true,Multiline=true,BorderStyle=BorderStyle.None,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,Dock=DockStyle.Fill,ForeColor=charcoal,Font=new Font(Font.FontFamily,12),Text=ReportBrief.Read(box.Text,network)};
                     intro.Controls.Add(brief);tabs.TabPages.Add(intro);original.Text="详细报告";
                 }
+                var reading=new TabPage("阅读视图");
+                ReportReader formatted=null;
+                box.TextChanged+=(o,e)=>{if(formatted!=null && tabs.SelectedTab==reading)formatted.SetReport(box.Text);};
+                tabs.SelectedIndexChanged+=(o,e)=>{
+                    if(tabs.SelectedTab!=reading)return;
+                    if(formatted==null){
+                        formatted=new ReportReader(Theme,network?"网络观测报告":game?"游戏诊断报告":ApplicationIncident.FileKind(path)?"软件故障报告":"系统诊断报告",box.Text);
+                        reading.Controls.Add(formatted);
+                    }else formatted.SetReport(box.Text);
+                };
                 Action<string> history=!live && ApplicationIncident.FileKind(path)?ApplicationPage(tabs,path,episodes,()=>sectionsDaily):null;
                 if(!live && Path.GetFileName(path).Contains("_整机诊断报告_")){
                     string[] sections=box.Text.Split(new[]{"近期异常重启对比"},2,StringSplitOptions.None);
@@ -276,7 +303,8 @@ internal sealed partial class Dashboard : Form {
                     if(begin>=0)tabs.TabPages.Add(scenePage);
                     tabs.TabPages.Add(graph);tabs.TabPages.Add(comparisonPage);
                     if(begin<0)tabs.TabPages.Add(scenePage);
-                }else if(!live)tabs.TabPages.Add(graph);tabs.TabPages.Add(original);window.Controls.Add(tabs);
+                }else if(!live)tabs.TabPages.Add(graph);
+                tabs.TabPages.Add(original);tabs.TabPages.Add(reading);window.Controls.Add(tabs);
                 if(!live){
                     updateChart=content=>{
                         if(history!=null)history(content);
@@ -386,7 +414,7 @@ internal sealed partial class Dashboard : Form {
             window.BackColor=Theme.CanvasBg;window.ForeColor=Theme.TextPrimary;
             box.BackColor=Theme.Surface;box.ForeColor=Theme.TextPrimary;
             window.ActiveControl=diagnosis==null?copy:export;
-            window.Show(this);
+            FadeIn(window);window.Show(this);
             if(diagnosis!=null)diagnosis.Apply();
             box.Select(0,0);
         }catch(IOException e){MessageBox.Show(e.Message,Text);}

@@ -312,7 +312,7 @@ internal sealed class NetworkMonitor {
             lastRankedWindow=traffic.end;
         }
         string evidence=RunReports.Stamp(n.at)+"  网关 "+Delay(n.gateway)+" / 公网 A "+Delay(n.first)+" / B "+Delay(n.second)+
-            "  接口 "+(n.adapter??"不可用")+" ↑"+Rate(n.up)+" ↓"+Rate(n.down);
+            "  接口 "+(n.adapter??"不可用")+" ↑"+Rate(n.up)+" ↓"+Rate(n.down)+NetworkScene.Tag(rounds,spike,traffic,changed);
         history.Enqueue(new KeyValuePair<DateTime,string>(n.at,evidence+
             (changed?"  路由或采样窗口变化。":"")+(diagnosis!=lastDiagnosis?"  "+diagnosis:"")+(contention==""?"":"  "+contention)+ranked));
         while(history.Count>180 || n.at-history.Peek().Key>TimeSpan.FromMinutes(15))history.Dequeue();

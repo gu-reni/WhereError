@@ -107,7 +107,7 @@ internal static class FaultChart {
         model.label=model.machine?"中断时间未知":model.stutter?"卡顿记录时间（旧版估计）":"软件事件";
         foreach(string line in text.Split('\n').Select(s=>s.TrimEnd('\r'))){
             if(line.StartsWith("—— 上次运行报告快照") || line.StartsWith("—— 早前记录"))break;
-            if(Daily(path) && !model.stutter && ReadTime(line,"",out stamp) && (line.Contains("  软件崩溃  ") || line.Contains("  软件无响应  ")))model.marker=stamp;
+            if(Daily(path) && !model.stutter && ReadTime(line,"",out stamp) && (line.Contains("  软件启动失败  ") || line.Contains("  软件崩溃  ") || line.Contains("  软件无响应  ")))model.marker=stamp;
             if(line.StartsWith("近期异常重启对比"))break;
             if(model.machine && model.marker==default(DateTime) && ReadTime(line,"最后有效采样 ",out stamp)){model.marker=stamp;model.label="末次采样（中断时刻未知）";}
             if(model.machine && ReadTime(line,"Windows 6008 估计中断于 ",out stamp)){model.marker=stamp;model.label="估计中断";}

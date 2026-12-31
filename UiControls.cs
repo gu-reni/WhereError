@@ -8,9 +8,9 @@ internal static class UiPaint {
     internal const ControlStyles Styles=ControlStyles.AllPaintingInWmPaint|ControlStyles.UserPaint|
         ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw;
     internal static UiTheme Palette(Control c){
-        var form=c.FindForm();
-        var host=form as Dashboard ?? (form==null?null:form.Owner as Dashboard);
-        return host==null?UiTheme.LightMode:host.Theme;
+        for(var form=c.FindForm();form!=null;form=form.Owner)
+            if(form is Dashboard)return ((Dashboard)form).Theme;
+        return UiTheme.LightMode;
     }
     internal static void Begin(Graphics g){
         g.SmoothingMode=SmoothingMode.AntiAlias;

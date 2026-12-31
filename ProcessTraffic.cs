@@ -20,6 +20,7 @@ public sealed class FrameScene {
     public long focusSince {get;set;}
     public long baselineFrom {get;set;}
     public double peakMs {get;set;}
+    public int[] intervalsUs {get;set;}
     public bool concentrated {get;set;}
     public string automatic {get;set;}
     public int trafficState {get;set;}
@@ -32,6 +33,9 @@ public sealed class FrameScene {
     public long foregroundAt {get;set;} public string app {get;set;} public string state {get;set;}
 }
 public sealed class TrafficWindow {
+    public string referenceData {get;set;}
+    public PressureWindow pressure {get;set;}
+    public string bootSummary {get;set;}
     public FrameScene scene {get;set;}
     public string comparison {get;set;}
     public string paging {get;set;}
@@ -50,6 +54,15 @@ public sealed class TrafficWindow {
 
 // Windows x64 ETW ABI (evntrace.h / evntcons.h). Real-time consumption only.
 internal static class ProcessTraffic {
+    // One lookup per Present. Keep both fields without allocating a Tuple or boxing its values.
+    internal struct ChainKey : IEquatable<ChainKey> {
+        internal readonly int pid;
+        readonly long address;
+        internal ChainKey(int pid,long address){this.pid=pid;this.address=address;}
+        public bool Equals(ChainKey other){return pid==other.pid && address==other.address;}
+        public override bool Equals(object obj){return obj is ChainKey && Equals((ChainKey)obj);}
+        public override int GetHashCode(){return unchecked(pid*397)^address.GetHashCode();}
+    }
     static readonly Guid Provider=new Guid("7dd42a49-5329-4832-8dfd-43d979153a88");
     static readonly Guid SessionId=new Guid("5ffc52c1-e165-45cf-9863-ca6427b41d15");
     [StructLayout(LayoutKind.Explicit,Size=376)] struct Properties {
@@ -128,19 +141,38 @@ internal static class ProcessTraffic {
     internal const string Short="单次明显停顿";
     internal const string Edge="已见长间隔，恢复证据不足";
     internal static string FrameEvidence(List<long> stamps,bool focused,out long start,out long end,out string reason){
+        IntervalStats stats;
+        return FrameEvidence(stamps,focused,out start,out end,out reason,out stats);
+    }
+    internal struct IntervalStats {
+        internal int count;
+        internal double median,p50,p99,peak;
+    }
+    static double Gap(List<long> stamps,int i){return (stamps[i+1]-stamps[i])/10000.0;}
+    internal static string FrameEvidence(List<long> stamps,bool focused,out long start,out long end,out string reason,out IntervalStats stats){
+        stats=new IntervalStats();
         reason=null;start=end=0;
         if(stamps.Count<45)return null;
-        stamps.Sort();
-        var gaps=stamps.Zip(stamps.Skip(1),(a,b)=>(b-a)/10000.0).ToArray();
-        double median=gaps.OrderBy(g=>g).ElementAt(gaps.Length/2);
+        for(int i=1;i<stamps.Count;i++)if(stamps[i]<stamps[i-1]){stamps.Sort();break;}
+        var gaps=new double[stamps.Count-1];
+        for(int i=0;i<gaps.Length;i++)gaps[i]=Gap(stamps,i);
+        Array.Sort(gaps);
+        double median=gaps[gaps.Length/2];
+        stats.count=gaps.Length;stats.median=median;stats.peak=gaps[gaps.Length-1];
+        stats.p50=(gaps[(gaps.Length-1)/2]+median)/2;
+        stats.p99=gaps[(99*gaps.Length-1)/100];
         if(median<1 || median>40)return null;
+        if(stats.peak<Math.Max(65,median*3))return null;
         int slow=0;bool freeze=false,single=false;
         for(int i=0;i<gaps.Length;i++){
-            double ms=gaps[i];
+            double ms=Gap(stamps,i);
             if(ms<Math.Max(65,median*3))continue;
             if(ms>=500 || (ms>=150 && ms>=median*5)){
                 bool stable=focused && i>=3 && i+3<gaps.Length;
-                for(int n=1;stable && n<=3;n++)if(gaps[i-n]<=0 || gaps[i+n]<=0 || gaps[i-n]>median*2 || gaps[i+n]>median*2)stable=false;
+                for(int n=1;stable && n<=3;n++){
+                    double left=Gap(stamps,i-n),right=Gap(stamps,i+n);
+                    if(left<=0 || right<=0 || left>median*2 || right>median*2)stable=false;
+                }
                 if(!stable && focused)reason=Edge;
                 if(ms>=500){
                     if(!stable)continue;
@@ -166,7 +198,7 @@ internal static class ProcessTraffic {
             }
         }}catch(InvalidOperationException){}catch(ArgumentException){}catch(Win32Exception){}
     }
-    internal static void MeasureFrames(WaitHandle stop,TrafficWindow result,PagingProbe probe,bool deep=false,long since=0,string mode=null){
+    internal static void MeasureFrames(WaitHandle stop,TrafficWindow result,PagingProbe probe,bool deep=false,long since=0,string mode=null,DesktopPressure desktop=null){
         var scene=result.scene=new FrameScene{from=DateTime.UtcNow.Ticks,state="采集失败"};
         int console=unchecked((int)WTSGetActiveConsoleSessionId());
         var initial=console>=0?ForegroundTracker.Read(console):null;
@@ -174,17 +206,18 @@ internal static class ProcessTraffic {
         scene.networkFrom=result.start;scene.networkTo=result.end;
         ConfirmApp(scene,console,initial);
         bool haveFocus=initial!=null && initial.Item1>0;
-        if(haveFocus)probe.Begin();
+        int idleDesktop=!deep && haveFocus && scene.candidateStart>0 && AutoMonitor.Desktop(scene.app)?initial.Item1:0;
+        if(haveFocus || desktop!=null)probe.Begin();
         var initialCounts=haveFocus?ProcessComparison.Snapshot():null;
         var counterClock=Stopwatch.StartNew();
         bool capped=false;
         var dxgi=new Guid("ca11c036-0102-4a2d-a6ad-f03cfed5d3c9");
-        var chains=new Dictionary<Tuple<int,long>,List<long>>();
+        var chains=new Dictionary<ChainKey,List<long>>();
         Receive receive=delegate(ref Record r){
-            if(r.provider!=dxgi || r.id!=42 || r.version!=0)return;
+            if(r.pid==idleDesktop || r.provider!=dxgi || r.id!=42 || r.version!=0)return;
             int size=(r.flags&0x20)!=0?4:8;
             if(r.length<size+4 || (Marshal.ReadInt32(r.data,size)&1)!=0)return;
-            var key=Tuple.Create(r.pid,size==4?(long)Marshal.ReadInt32(r.data):Marshal.ReadInt64(r.data));
+            var key=new ChainKey(r.pid,size==4?(long)Marshal.ReadInt32(r.data):Marshal.ReadInt64(r.data));
             List<long> times;
             if(!chains.TryGetValue(key,out times)){
                 if(chains.Count>=128){capped=true;return;}
@@ -196,7 +229,7 @@ internal static class ProcessTraffic {
         Trace(stop,"WhereError.FrameRates",dxgi,2,4000,receive,window);
         scene.from=window.start;scene.to=window.end;
         var finalCounts=initialCounts!=null?ProcessComparison.Snapshot():null;counterClock.Stop();
-        var paging=haveFocus?probe.End():null;
+        var paging=haveFocus || desktop!=null?probe.End():null;
         var finalFocus=console>=0?ForegroundTracker.Read(console):null;
         long initialStart=scene.candidateStart;
         scene.candidateStart=0;
@@ -207,7 +240,19 @@ internal static class ProcessTraffic {
             scene.focusSince=scene.focusEpoch=initial.Item2;
             scene.baselineFrom=Math.Max(since,initial.Item2);
         }
+        // Existing snapshots only, independent of DXGI coverage. Losing a frame probe must not hide pressure.
+        if(desktop!=null && counterClock.Elapsed.TotalSeconds>=2 && counterClock.Elapsed.TotalSeconds<=10){
+            try{
+                result.pressure=desktop.Observe(DateTime.UtcNow.Ticks,SensorService.TotalLoad(),paging,
+                    DesktopPressure.Supply(),mode,scene.candidatePid,scene.candidateStart,initialCounts,finalCounts,counterClock.Elapsed.TotalSeconds);
+            }catch(Exception e){System.Diagnostics.Trace.WriteLine("性能窗口不可用。"+e.Message);}
+        }
         if(window.status!=null || capped){scene.state="采集丢失";return;}
+        // Pressure and foreground identity are already captured. Idle desktop redraws
+        // have no continuous frame target and must not become automatic game reports.
+        if(!deep && scene.candidatePid>0 && AutoMonitor.Desktop(scene.app)){
+            scene.state="桌面程序，未判定游戏帧间隔";return;
+        }
         scene.state=!haveFocus || finalFocus==null || finalFocus.Item1<=0?"前台未确认":
             initial.Item1!=finalFocus.Item1 || initial.Item2!=finalFocus.Item2?"前台已切换":"有效帧不足";
         var sessions=new Dictionary<int,Tuple<int,long>>();
@@ -215,35 +260,43 @@ internal static class ProcessTraffic {
         ProcessComparison.Window control=null;bool uncertain=false;
         foreach(var chain in chains.OrderByDescending(c=>c.Value.Count)){
             long begin,end;
-            bool foregroundCandidate=finalFocus!=null && chain.Key.Item1==finalFocus.Item1;
-            if(foregroundCandidate && scene.candidatePid==chain.Key.Item1 && chain.Value.Count>=24 &&
+            bool foregroundCandidate=finalFocus!=null && chain.Key.pid==finalFocus.Item1;
+            if(foregroundCandidate && scene.candidatePid==chain.Key.pid && chain.Value.Count>=24 &&
                 chain.Value.Max()-chain.Value.Min()>=(window.end-window.start)*0.75)scene.rendering=true;
             if(chain.Value.Count<45)continue;
+            // Avoid sorting a background chain that the session focus check below will reject.
+            ProcessComparison.Counter owner;
+            if(!foregroundCandidate && finalFocus!=null && finalCounts!=null &&
+                finalCounts.TryGetValue(chain.Key.pid,out owner) && owner.session==console)continue;
             if(!foregroundCandidate && FrameEvidence(chain.Value,true,out begin,out end)==null)continue;
-            chain.Value.Sort();
-            try{using(var proc=Process.GetProcessById(chain.Key.Item1)){
+            try{using(var proc=Process.GetProcessById(chain.Key.pid)){
                 string name=proc.ProcessName;
-                if(proc.SessionId==0 || name.Equals("dwm",StringComparison.OrdinalIgnoreCase) ||
+                if(proc.SessionId==0 || (!deep && AutoMonitor.Desktop(name)) || name.Equals("dwm",StringComparison.OrdinalIgnoreCase) ||
                     name.Equals("explorer",StringComparison.OrdinalIgnoreCase) || proc.StartTime.ToUniversalTime().Ticks>window.start)continue;
                 // ProcessTrace delivers UTC FILETIME when raw timestamps are disabled.
                 Tuple<int,long> focus;
                 if(!sessions.TryGetValue(proc.SessionId,out focus))sessions[proc.SessionId]=focus=ForegroundTracker.Read(proc.SessionId);
-                bool focused=focus!=null && focus.Item1==proc.Id && focus.Item2<=DateTime.FromFileTimeUtc(chain.Value.First()).Ticks;
+                bool focused=focus!=null && focus.Item1==proc.Id && focus.Item2<=DateTime.FromFileTimeUtc(chain.Value.Min()).Ticks;
                 if(focus!=null && !focused)continue;
                 bool paired=Math.Abs(counterClock.Elapsed.TotalSeconds-(window.end-window.start)/(double)TimeSpan.TicksPerSecond)<=1 && focused && proc.SessionId==console && initial!=null && initial.Item1==proc.Id && initial.Item2==focus.Item2 && focus.Item2<=window.start;
                 string reason;
-                string evidence=FrameEvidence(chain.Value,paired,out begin,out end,out reason);
+                IntervalStats stats;
+                string evidence=FrameEvidence(chain.Value,paired,out begin,out end,out reason,out stats);
                 if(reason!=null && evidence==null)scene.state=reason;
                 bool normal=false;
                 if(evidence==null && paired){
-                    var gaps=chain.Value.Zip(chain.Value.Skip(1),(a,b)=>(b-a)/10000.0).OrderBy(g=>g).ToArray();
-                    double median=gaps[gaps.Length/2];
-                    scene.peakMs=Math.Max(scene.peakMs,gaps.Last());
-                    normal=median>=1 && median<=40 && gaps.Last()<Math.Max(65,median*3) &&
+                    double median=stats.median;
+                    scene.peakMs=Math.Max(scene.peakMs,stats.peak);
+                    normal=median>=1 && median<=40 && stats.peak<Math.Max(65,median*3) &&
                         (chain.Value.Last()-chain.Value.First())>=0.8*(window.end-window.start);
                     if(!normal)uncertain=true;
                 }
-                if(paired && (normal || evidence!=null))scene.gameStart=proc.StartTime.ToUniversalTime().Ticks;
+                if(paired && (normal || evidence!=null)){
+                    scene.gameStart=proc.StartTime.ToUniversalTime().Ticks;
+                    // Chains are visited in descending sample count. Do not pool multiple swap chains.
+                    if(scene.intervalsUs==null || evidence!=null)
+                        scene.intervalsUs=new[]{stats.count,(int)Math.Round(stats.p50*1000),(int)Math.Round(stats.p99*1000)};
+                }
                 if(normal || evidence!=null){
                     var w=paired?ProcessComparison.Delta(initialCounts,finalCounts,counterClock.Elapsed.TotalSeconds,proc.Id,paging):null;
                     if(evidence!=null)scene.peakMs=(end-begin)/10000.0;
@@ -272,7 +325,7 @@ internal static class ProcessTraffic {
             }}catch(ArgumentException){}catch(InvalidOperationException){}catch(Win32Exception){}
         }
         if(result.frameEvidence==null){
-            if(uncertain){if(scene.state!=Edge)scene.state="有效帧不足";scene.gameStart=0;scene.pagingState=scene.processState=0;}
+            if(uncertain){if(scene.state!=Edge)scene.state="有效帧不足";scene.gameStart=0;scene.intervalsUs=null;scene.pagingState=scene.processState=0;}
             else if(control!=null){
                 result.comparison=comparison.Observe(control);
                 result.updates=comparison.LaterAll(control);result.controlFor=control.incident;

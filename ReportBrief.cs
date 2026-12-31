@@ -11,7 +11,7 @@ internal static class ReportBrief {
     const string Unknown="原因未定";
     static readonly string[] NetworkTypes={Local,Process,Gateway,Upstream,Unknown};
     // Decode explicit types on new records and known evidence signatures on older records.
-    static string NetworkType(ref string finding){
+    internal static string NetworkType(ref string finding){
         foreach(string type in NetworkTypes){
             if(!finding.StartsWith(type+"｜",StringComparison.Ordinal))continue;
             finding=finding.Substring(type.Length+1);return type;

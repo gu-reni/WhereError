@@ -18,6 +18,12 @@ internal sealed class SensorService : ServiceBase {
     Thread worker,rates,storage;
     volatile string driveStatus;
     volatile TrafficWindow lastTraffic;
+    static long cpuAt;
+    static double cpuLoad=-1;
+    internal static double TotalLoad(){
+        long age=DateTime.UtcNow.Ticks-Interlocked.Read(ref cpuAt);
+        return age>=0 && age<=12*TimeSpan.TicksPerSecond?Volatile.Read(ref cpuLoad):-1;
+    }
 
     internal SensorService(){ServiceName=NameOnSystem;AutoLog=false;CanShutdown=true;}
     protected override void OnStart(string[] args){
@@ -40,6 +46,11 @@ internal sealed class SensorService : ServiceBase {
     void MeasureTraffic(PagingProbe probe){
         int pause;
         var automatic=new AutoMonitor();
+        var desktop=new DesktopPressure();
+        desktop.baseline.Restore(Recorder.DefaultRoot,DateTime.UtcNow.Ticks);
+        DateTime boot=Recorder.Boot();
+        string startup=null;
+        bool checkedBoot=File.Exists(DesktopHistory.Startup(Recorder.DefaultRoot,boot));
         string next=Tracking.Normal,previous=null;long since=DateTime.UtcNow.Ticks;
         do{
 
@@ -52,7 +63,7 @@ internal sealed class SensorService : ServiceBase {
             string mode=next;
             bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
             if(mode!=previous){since=DateTime.UtcNow.Ticks;previous=mode;}
-            if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window,probe,mode==Tracking.Deep,since,mode);}catch(Exception e){Trace.WriteLine("帧采样暂不可用。"+e.Message);}
+            if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window,probe,mode==Tracking.Deep,since,mode,desktop);}catch(Exception e){Trace.WriteLine("帧采样暂不可用。"+e.Message);}
             pause=automatic.Update(window.scene);
             if(deep)pause=1000;
             next=deep?Tracking.Deep:pause==1000?Tracking.Burst:pause==7000?Tracking.Game:Tracking.Normal;
@@ -62,6 +73,13 @@ internal sealed class SensorService : ServiceBase {
                 window.scene.mode=mode;window.scene.nextMode=next;window.scene.deep=mode==Tracking.Deep;
                 window.scene.pauseUntil=window.scene.pauseFrom+pause*TimeSpan.TicksPerMillisecond;
             }
+            if(!checkedBoot && DateTime.UtcNow>=boot.AddMinutes(5)){
+                checkedBoot=true;
+                try{startup=BootPerformance.Read(boot);}
+                catch(Exception){startup="启动性能日志不可用。";}
+            }
+            window.bootSummary=startup;
+            window.referenceData=desktop.baseline.Checkpoint(DateTime.UtcNow.Ticks);
             lastTraffic=window;
         }while(!stop.WaitOne(pause));
     }
@@ -118,6 +136,9 @@ internal sealed class SensorService : ServiceBase {
                         computer=Open();
                         do{
                             var sample=Capture(computer);sample.traffic=lastTraffic;sample.driveStatus=driveStatus;
+                            foreach(var pair in sample.metrics)if(pair.Key.EndsWith(" | CPU Total Load",StringComparison.OrdinalIgnoreCase)){
+                                Volatile.Write(ref cpuLoad,pair.Value);Interlocked.Exchange(ref cpuAt,sample.utc);break;
+                            }
                             bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
                             if(deep)Hardware.Interrupts(sample.metrics);
                             else Hardware.ResetInterrupts();
@@ -139,15 +160,31 @@ internal sealed class SensorService : ServiceBase {
         if(bytes.Length>Capacity-4)throw new IOException("硬件样本超过容量");
         view.Write(0,0);view.WriteArray(4,bytes,0,bytes.Length);Thread.MemoryBarrier();view.Write(0,bytes.Length);
     }
+    // Only the recorder's single reader reuses a verified packet between hardware refreshes.
+    internal sealed class Reader {
+        string checksum;
+        Sample previous;
+        internal Sample Decode(byte[] packet){
+            if(packet.Length<46 || packet[44]!=32)return null;
+            string key=Recorder.Utf8.GetString(packet,0,44);
+            using(var sha=System.Security.Cryptography.SHA256.Create())
+                if(Convert.ToBase64String(sha.ComputeHash(packet,45,packet.Length-45))!=key)return null;
+            if(key==checksum)return previous;
+            var next=Recorder.ParseSample(Recorder.Utf8.GetString(packet,45,packet.Length-45));
+            if(next!=null){previous=next;checksum=key;}
+            return next;
+        }
+    }
+    static readonly Reader latest=new Reader();
     internal static Sample Latest(){
         using(var map=MemoryMappedFile.OpenExisting(Channel,MemoryMappedFileRights.Read))
-        using(var view=map.CreateViewAccessor(0,0,MemoryMappedFileAccess.Read))return Read(view);
+        using(var view=map.CreateViewAccessor(0,0,MemoryMappedFileAccess.Read))return Read(view,latest);
     }
-    internal static Sample Read(MemoryMappedViewAccessor view){
+    internal static Sample Read(MemoryMappedViewAccessor view,Reader reader=null){
             int count=view.ReadInt32(0);
             if(count<=0 || count>Capacity-4)return null;
             var bytes=new byte[count];view.ReadArray(4,bytes,0,count);
-            return Recorder.Decode(Recorder.Utf8.GetString(bytes));
+            return (reader??new Reader()).Decode(bytes);
     }
 }
 

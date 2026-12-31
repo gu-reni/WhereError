@@ -40,6 +40,9 @@ internal static class Recorder {
         if(line.Length<46 || line[44]!=' ')return null;
         string json=line.Substring(45);
         using(var sha=SHA256.Create())if(Convert.ToBase64String(sha.ComputeHash(Utf8.GetBytes(json)))!=line.Substring(0,44))return null;
+        return ParseSample(json);
+    }
+    internal static Sample ParseSample(string json){
         try{return new JavaScriptSerializer().Deserialize<Sample>(json);}
         catch(ArgumentException){return null;}catch(InvalidOperationException){return null;}catch(FormatException){return null;}catch(OverflowException){return null;}
     }

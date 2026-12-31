@@ -9,7 +9,7 @@ using System.Threading;
 internal sealed class Health {
     internal const string FileName="health.cache", Changes="changes.cache";
     readonly string root;
-    readonly Queue<Dictionary<string,long>> memory=new Queue<Dictionary<string,long>>();
+    readonly ResourceGrowth growth=new ResourceGrowth();
     readonly List<string> findings=new List<string>();
     internal IEnumerable<string> Results{get{return findings;}}
     readonly List<string> inventory=new List<string>();
@@ -23,36 +23,18 @@ internal sealed class Health {
             int pass=0;
             while(!Recorder.Shutdown.WaitOne(pass==0?8000:60000)){
                 try{
-                    MemorySample();
+                    var rows=ProcessComparison.Snapshot();
+                    long now=DateTime.UtcNow.Ticks;
+                    string trends=growth.Update(root,now,rows);
+                    try{SoftwareConflicts.Observe(root,now,rows);}
+                    catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex.GetType().Name);}
                     if(pass%15==0)Inspect();
-                    string text="检查于 "+RunReports.Stamp(DateTime.UtcNow)+"\r\n"+Trend(memory)+"\r\n"+string.Join("\r\n",findings);
+                    string text="检查于 "+RunReports.Stamp(DateTime.UtcNow)+"\r\n"+trends+"\r\n"+string.Join("\r\n",findings);
                     RunReports.Write(Path.Combine(root,FileName),text);
                 }catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex.Message);}
                 pass++;
             }
         }){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Health checks"}.Start();
-    }
-    void MemorySample(){
-        var rows=ProcessComparison.Snapshot();
-        if(rows==null){memory.Clear();return;}
-        var values=new Dictionary<string,long>();
-        foreach(var p in rows.Where(p=>p.Value.privateBytes>=32*1048576L))
-            values[p.Value.name+" · "+p.Key+" / "+p.Value.born]=p.Value.privateBytes;
-        memory.Enqueue(values);while(memory.Count>31)memory.Dequeue();
-    }
-    internal static string Trend(IEnumerable<Dictionary<string,long>> source){
-        var samples=source.ToArray();
-        if(samples.Length<11)return "内存趋势　正在积累样本（"+samples.Length+" / 11）";
-        var warnings=new List<string>();
-        foreach(var key in samples.Last().Keys){
-            var points=samples.Reverse().TakeWhile(v=>v.ContainsKey(key)).Select(v=>v[key]).Reverse().ToArray();
-            if(points.Length<11)continue;
-            long change=(points.Last()-points.First())/1048576;
-            int rises=points.Zip(points.Skip(1),(a,b)=>b>a).Count(x=>x);
-            if(change>=512 && rises>=0.7*(points.Length-1))
-                warnings.Add("关注　"+key.Split('/')[0]+"私有内存经过 "+(points.Length-1)+" 个采样间隔增长 "+change+" MiB。空闲后仍不回落时，可能存在泄漏。");
-        }
-        return warnings.Count==0?"内存趋势　近期未见持续大幅增长":string.Join("\r\n",warnings.Take(5));
     }
     void Probe(string label,Action collect){
         try{collect();}catch(Exception){findings.Add("数据不足　"+label+"暂不可读");}

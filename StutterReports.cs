@@ -368,6 +368,8 @@ internal sealed class StutterReports {
                 using(var reader=new StreamReader(stream)){
                     string line;
                     while((line=reader.ReadLine())!=null){
+                        // Scene-only lookups skip an explicitly empty first field after the journal digest.
+                        if(samples==null && line.IndexOf(" {\"scene\":null,",StringComparison.Ordinal)==44)continue;
                         int offset=line.IndexOf("\"utc\":",StringComparison.Ordinal);
                         long tick;
                         if(offset>=0 && offset+24<line.Length && long.TryParse(line.Substring(offset+6,18),out tick) &&
@@ -381,7 +383,7 @@ internal sealed class StutterReports {
                             }
                         }
                         if(s!=null && s.scene!=null && Math.Max(s.scene.to,s.scene.pauseUntil)>=from.Ticks && s.scene.from<=to.Ticks)scenes.Add(s.scene);
-                        if(s!=null && s.utc>=from.Ticks && s.utc<=to.Ticks)samples.Add(s);
+                        if(samples!=null && s!=null && s.utc>=from.Ticks && s.utc<=to.Ticks)samples.Add(s);
                     }
                 }
             }catch(FileNotFoundException){}

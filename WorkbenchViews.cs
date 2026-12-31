@@ -156,7 +156,7 @@ internal sealed class GameSheet : Sheet {
         AccessibleName=Tracking.Stats(data)+" "+Tracking.Compare(data,pivot);
         AutoScrollPosition=Point.Empty;Arrange();
     }
-    protected override int ContentHeight {get{return sessions.Length==0?140:470+sessions.Length*38;}}
+    protected override int ContentHeight {get{return sessions.Length==0?140:496+sessions.Length*38;}}
     Color Tone(double rate){return rate>=5?t.Danger:rate>=3?t.Badge:t.AccentTeal;}
     protected override void Draw(Graphics g){
         if(sessions.Length==0){
@@ -187,20 +187,21 @@ internal sealed class GameSheet : Sheet {
             using(var pen=new Pen(t.AccentTeal,P(1)){DashStyle=DashStyle.Dash})g.DrawLine(pen,P(mark),P(170),P(mark),P(268));
             Line(g,"修复时间线",mark-35,147,82,t.AccentTeal,11,true,true);
         }
-        Card(g,0,312,W,100);
+        Card(g,0,312,W,126);
         foreach(bool right in new[]{false,true}){
             int x=right?W/2+8:16;
             var info=(right?after:before).detail.Split('\n');
             Line(g,(right?"后　":"前　")+info[0].Trim(),x,318,W/2-20,t.TextPrimary,12,true);
             if(info.Length>1)Line(g,info[1],x,341,W/2-20,t.TextSecondary,12);
             Line(g,(right?after:before).brief,x,362,W/2-20,t.TextPrimary,12);
+            Line(g,info.Length>2?info[2]:"暂无至少 100 个间隔的同策略窗口",x,384,W/2-20,t.TextSecondary,11);
         }
-        Line(g,"按连续前台区间折算，每段至少 1 分钟。短停顿单列，变化不能证明因果。",16,384,W-32,t.TextMuted,11);
-        Card(g,0,422,W,ContentHeight-422);
+        Line(g,"按连续前台区间折算，每段至少 1 分钟。短停顿单列，变化不能证明因果。",16,410,W-32,t.TextMuted,11);
+        Card(g,0,448,W,ContentHeight-448);
         int a=W*34/100,b=W*53/100,c=W*74/100;
-        Line(g,"启动时间",16,433,a-16,t.TextMuted);Line(g,"阶段",a,433,84,t.TextMuted);
-        Line(g,"卡顿 / 有效窗口",b,433,c-b,t.TextMuted);Line(g,"卡顿占比",c,433,W-c,t.TextMuted);
-        int y=467;
+        Line(g,"启动时间",16,459,a-16,t.TextMuted);Line(g,"阶段",a,459,84,t.TextMuted);
+        Line(g,"卡顿 / 有效窗口",b,459,c-b,t.TextMuted);Line(g,"卡顿占比",c,459,W-c,t.TextMuted);
+        int y=493;
         foreach(var s in sessions){
             Line(g,s.start,16,y,a-16,t.TextSecondary);
             Pill(g,s.phase,a,y,66,s.phase=="修复后"?t.AccentTeal:t.TextMuted,s.phase=="修复后"?t.AccentTealSoft:t.SurfaceHover);

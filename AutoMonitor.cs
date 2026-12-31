@@ -12,9 +12,10 @@ internal sealed class AutoMonitor {
     static readonly HashSet<string> desktop=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
         "LeagueClient","LeagueClientUx","LeagueClientUxRender","RiotClientServices","steam","steamwebhelper",
         "EpicGamesLauncher","chrome","msedge","firefox","brave","opera","msedgewebview2","browser",
-        "vlc","mpv","PotPlayerMini64","Video.UI","MediaPlayer","Discord","WeChat","QQ","Code",
+        "vlc","mpv","PotPlayerMini64","Video.UI","MediaPlayer","Discord","WeChat","Weixin","QQ","Code",
         "explorer","dwm","ShellExperienceHost","ApplicationFrameHost","WhereError"
     };
+    internal static bool Desktop(string name){return desktop.Contains(name);}
     readonly HashSet<string> learned=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     int pid,streak;
     long born,focus,last,burstUntil;
@@ -28,9 +29,10 @@ internal sealed class AutoMonitor {
         }
         pid=s.candidatePid;born=s.candidateStart;focus=s.focusEpoch;app=s.app;last=s.to;
         bool known=games.Contains(app);
-        bool eligible=!desktop.Contains(app);
+        // A chat window or browser can legitimately stop presenting until content changes.
+        if(Desktop(app)){streak=0;burstUntil=0;return 22000;}
         bool good=s.state!="采集丢失" && s.state!="采集失败";
-        bool render=eligible && good && s.rendering;
+        bool render=good && s.rendering;
         streak=render?Math.Min(streak+1,3):0;
         if(streak>=2 && learned.Count<128)learned.Add(app);
         if(good && (s.state==ProcessTraffic.Short || s.state==ProcessTraffic.Edge || s.state=="已采样，发现帧异常"))

@@ -129,17 +129,26 @@ internal sealed partial class Dashboard {
         };
         Load+=(o,e)=>scaleHome();DpiChanged+=(o,e)=>BeginInvoke(scaleHome);
 
-        var bar=Grid(3);bar.AutoSize=false;bar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        var bar=Grid(5);bar.AutoSize=false;bar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bar.Controls.Add(Heading("近期异常",10.5f,charcoal),0,0);
+        homeScope=Choice(ProblemCard.Categories);
+        homeScope.Name="homeScope";homeScope.Width=112;homeScope.AccessibleName="首页问题分类";
+        homeScope.SelectedIndexChanged+=(o,e)=>RefreshHome(true);
+        bar.Controls.Add(homeScope,0,0);
         historyCount.Margin=new Padding(10,0,0,0);bar.Controls.Add(historyCount,1,0);
         var archive=new FlatActionButton{Text="查看全部历史  →",Variant=ActionStyle.Ghost,Width=118,Height=32,Anchor=AnchorStyles.Right,Margin=Padding.Empty};
-        archive.Click+=(o,e)=>Navigate(5);bar.Controls.Add(archive,2,0);body.Controls.Add(bar,0,3);
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var problems=new FlatActionButton{Text="最近问题",Name="recentProblems",Variant=ActionStyle.Primary,Width=94,Height=32,Anchor=AnchorStyles.Right,Margin=Padding.Empty};
+        problems.Click+=(o,e)=>OpenHomeProblem(null);
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var open=Command("打开故障包",()=>ImportPackage(this));open.Name="importIssue";open.Anchor=AnchorStyles.Right;
+        bar.Controls.Add(open,2,0);bar.Controls.Add(problems,3,0);
+        archive.Click+=(o,e)=>Navigate(5);bar.Controls.Add(archive,4,0);body.Controls.Add(bar,0,3);
         var history=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(5),Margin=Padding.Empty};
         for(int i=rows.Length-1;i>=0;i--){
             var row=new IncidentButton{Dock=DockStyle.Top,Height=46,Visible=false,TabIndex=i};
-            row.Click+=(o,e)=>{if(row.Path!=null)ReadReport(row.Path,false);};
+            row.Click+=(o,e)=>{if(row.Path!=null)ReadReport(row.Path,false);else OpenHomeProblem(row.Tag as string);};
             rows[i]=row;recentList.Controls.Add(row);
         }
         history.Controls.Add(recentList);history.Controls.Add(historyEmpty);historyEmpty.BringToFront();body.Controls.Add(history,0,4);
@@ -169,9 +178,6 @@ internal sealed partial class Dashboard {
         ClientSize=new Size(1120,736);MinimumSize=new Size(960,680);StartPosition=FormStartPosition.CenterScreen;
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("mark.ico")){
             Icon=new Icon(stream,32,32);
-        }
-        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("mark.ico")){
-            trayMark=new Icon(stream,SystemInformation.SmallIconSize);
         }
         var body=Grid(1);body.AutoSize=false;body.Padding=new Padding(24,18,24,18);
         var sensorsPage=Grid(1);sensorsPage.AutoSize=false;sensorsPage.Padding=body.Padding;

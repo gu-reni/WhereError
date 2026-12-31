@@ -7,26 +7,37 @@ using System.Runtime.InteropServices;
 // One bulk counter snapshot at each end of an existing foreground frame probe.
 // Windows x64 SYSTEM_EXTENDED_PROCESS_INFORMATION with extended thread records.
 internal sealed class ProcessComparison {
-    internal sealed class Counter {internal long born,cpu,read,write,privateBytes,hardFaults; internal string name;}
-    internal sealed class Rate {internal double cpu,disk;}
+    internal sealed class Counter {internal long born,cpu,read,write,privateBytes,hardFaults; internal int handles,threads,session; internal string name;}
+    internal struct Rate {internal double cpu,disk;}
+    internal struct ProcessKey : IEquatable<ProcessKey> {
+        internal readonly string name;
+        readonly int pid;readonly long born;
+        internal ProcessKey(string name,int pid,long born){this.name=name;this.pid=pid;this.born=born;}
+        public bool Equals(ProcessKey other){return pid==other.pid && born==other.born && name==other.name;}
+        public override bool Equals(object value){return value is ProcessKey && Equals((ProcessKey)value);}
+        public override int GetHashCode(){return unchecked(pid*397)^born.GetHashCode();}
+    }
     internal sealed class Window {
         internal PagingEvidence paging;
         internal string mode;internal long game,at,incident,focus; internal int pid; internal bool slow,deep,updated;
-        internal Dictionary<string,Rate> rates=new Dictionary<string,Rate>();
+        internal Dictionary<ProcessKey,Rate> rates;
+        internal Window(int capacity=0){rates=new Dictionary<ProcessKey,Rate>(capacity);}
     }
     [DllImport("ntdll")] static extern int NtQuerySystemInformation(int kind,IntPtr buffer,int length,out int used);
     static int capacity=1024*1024;
     internal static Dictionary<int,Counter> Snapshot(){
         if(IntPtr.Size!=8)return null;
-        while(capacity<=32*1024*1024){
-            IntPtr buffer=Marshal.AllocHGlobal(capacity);
+        int length=capacity;
+        while(length<=32*1024*1024){
+            IntPtr buffer=Marshal.AllocHGlobal(length);
             try{
-                int used;int status=NtQuerySystemInformation(57,buffer,capacity,out used);
+                int used;int status=NtQuerySystemInformation(57,buffer,length,out used);
                 if(status==unchecked((int)0xc0000004)){
-                    if(used<0 || used>31*1024*1024 || capacity==32*1024*1024)return null;
-                    capacity=Math.Min(32*1024*1024,Math.Max(capacity*2,used+65536));continue;
+                    if(used<0 || used>31*1024*1024 || length==32*1024*1024)return null;
+                    length=Math.Min(32*1024*1024,Math.Max(length*2,used+65536));
+                    capacity=length;continue;
                 }
-                if(status!=0 || used>capacity)return null;
+                if(status!=0 || used>length)return null;
                 var rows=new Dictionary<int,Counter>();
                 for(int pos=0;pos<=used-256;){
                     IntPtr p=IntPtr.Add(buffer,pos);int next=Marshal.ReadInt32(p),n=Marshal.ReadInt32(p,4);
@@ -37,6 +48,7 @@ internal sealed class ProcessComparison {
                     int len=(ushort)Marshal.ReadInt16(p,56);
                     if(pid>0 && pid<=int.MaxValue && len>0 && len<=1024 && ptr>=buffer.ToInt64()+pos && ptr<=buffer.ToInt64()+pos+size-len){
                         rows[(int)pid]=new Counter{born=Marshal.ReadInt64(p,32),name=Marshal.PtrToStringUni(new IntPtr(ptr),len/2),
+                            handles=Marshal.ReadInt32(p,96),threads=n,session=Marshal.ReadInt32(p,100),
                             hardFaults=unchecked((uint)Marshal.ReadInt32(p,16)),privateBytes=Marshal.ReadInt64(p,200),cpu=Marshal.ReadInt64(p,40)+Marshal.ReadInt64(p,48),
                             read=ext<=size-40?Marshal.ReadInt64(p,ext):-1,write=ext<=size-40?Marshal.ReadInt64(p,ext+8):-1};
                     }
@@ -49,7 +61,7 @@ internal sealed class ProcessComparison {
     }
     internal static Window Delta(Dictionary<int,Counter> first,Dictionary<int,Counter> last,double secs,int gamePid,PagingEvidence paging=null){
         if(first==null || last==null || secs<=0 || secs>12)return null;
-        var w=new Window{paging=paging};
+        var w=new Window(last.Count){paging=paging};
         if(paging!=null)paging.seconds=secs;
         bool disk=last.Values.Any(p=>p.read>0 || p.write>0);
         foreach(var pair in last){
@@ -66,7 +78,7 @@ internal sealed class ProcessComparison {
                 }
             }
             if(pair.Key==gamePid)continue;
-            w.rates[b.name+"（"+pair.Key+" / "+b.born+"）"]=new Rate{
+            w.rates[new ProcessKey(b.name,pair.Key,b.born)]=new Rate{
                 cpu=100.0*(b.cpu-a.cpu)/TimeSpan.TicksPerSecond/secs/Environment.ProcessorCount,
                 disk=disk && a.read>=0 && a.write>=0 && b.read>=a.read && b.write>=a.write?((b.read-a.read)+(double)(b.write-a.write))/1048576/secs:-1};
         }
@@ -114,7 +126,7 @@ internal sealed class ProcessComparison {
                 double diff=(double)b/incident.Length-(double)g/baseline.Length;
                 if(b<2 || diff<0.4)continue;
                 string unit=disk?" MiB/s":"%";
-                hits.Add(Tuple.Create(diff,key.Substring(0,key.LastIndexOf('（'))+" "+(disk?"磁盘读写":"CPU")+"升高，卡顿 "+b+"/"+incident.Length+"，平稳 "+g+"/"+baseline.Length+"；平稳中位 "+median.ToString("0.#")+unit+"，卡顿峰值 "+incident.Max().ToString("0.#")+unit+"。"));
+                hits.Add(Tuple.Create(diff,key.name+" "+(disk?"磁盘读写":"CPU")+"升高，卡顿 "+b+"/"+incident.Length+"，平稳 "+g+"/"+baseline.Length+"；平稳中位 "+median.ToString("0.#")+unit+"，卡顿峰值 "+incident.Max().ToString("0.#")+unit+"。"));
             }
         }
         string evidence=string.Join(" ",hits.OrderByDescending(p=>p.Item1).Take(3).Select(p=>p.Item2));

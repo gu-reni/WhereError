@@ -144,7 +144,7 @@ internal sealed partial class Dashboard {
 
         var results=OutputBox();var query=Toolbar();var time=ClockPicker();
         time.CustomFormat="yyyy-MM-dd HH:mm:ss";time.Width=206;
-        var symptom=Choice("游戏卡顿","突然关机或重启","软件闪退","软件无响应","网络异常","黑屏后恢复","蓝屏","整机无响应后重启","存储设备异常","硬件错误记录","电脑运行缓慢","USB 设备异常");
+        var symptom=Choice("游戏卡顿","突然关机或重启","软件闪退","软件无响应","软件启动失败","网络异常","黑屏后恢复","蓝屏","整机无响应后重启","存储设备异常","硬件错误记录","电脑运行缓慢","USB 设备异常");
         symptom.Width=174;
         var target=new TextBox{Width=142,Margin=new Padding(0,5,10,4),AccessibleName="可选应用进程名"};
         query.Controls.Add(symptom);query.Controls.Add(time);
@@ -203,8 +203,11 @@ internal sealed partial class Dashboard {
     }
     void ImportPackage(Form owner){
         using(var dialog=new OpenFileDialog{Filter="WhereError 故障包 (*.zip)|*.zip"}){
-            if(dialog.ShowDialog(owner)==DialogResult.OK)
-                FaultPackage.Preview(owner,null,null,null,null,FaultPackage.Import(dialog.FileName));
+            if(dialog.ShowDialog(owner)!=DialogResult.OK)return;
+            var files=FaultPackage.Import(dialog.FileName);
+            if(files.ContainsKey(IssuePackage.FileName)){
+                using(var viewer=IssueWindow(files,true))viewer.ShowDialog(owner);
+            }else FaultPackage.Preview(owner,null,null,null,null,files);
         }
     }
     TabPage BuildProfiles(TabControl tabs){
@@ -249,7 +252,7 @@ internal sealed partial class Dashboard {
         Action load=()=>{
             try{
                 notes=Tracking.History(Tracking.RepairFile);
-                rounds=Tracking.Rounds(Recorder.DefaultRoot).ToArray();app.Items.Clear();
+                rounds=Tracking.Rounds(Recorder.DefaultRoot).Where(r=>!AutoMonitor.Desktop(r.name) || r.mode==Tracking.Deep).ToArray();app.Items.Clear();
                 app.Items.AddRange(rounds.OrderByDescending(r=>r.at).Select(r=>r.name).Distinct().ToArray());
                 if(app.Items.Count>0)app.SelectedIndex=0;else show();
             }catch(Exception ex){box.Set(new Tracking.Round[0],DateTime.UtcNow,ex.Message);}

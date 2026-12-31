@@ -79,15 +79,16 @@ internal sealed class OverviewMetric : UiGraphic {
 internal sealed class IncidentButton : FlatActionButton {
     internal string Stamp,Kind,Note,Path;
     internal static string Classify(string title){
-        return title.Contains("整机")?"整机中断":title.Contains("无响应")?"无响应":title.Contains("崩溃")?"软件崩溃":
+        return title.Contains("整机")?"整机中断":title.Contains("启动失败")?"启动失败":title.Contains("无响应")?"无响应":title.Contains("崩溃")?"软件崩溃":
             title.Contains("网络")?"网络波动":title.Contains("游戏")?"游戏卡顿":"卡顿线索";
     }
     internal static void Colors(UiTheme t,string kind,out Color ink,out Color bg){
         ink=t.AccentTeal;bg=t.AccentTealSoft;
         switch(kind){
-            case "网络波动":ink=t.Info;bg=t.InfoBg;break;
+            case "网络":case "网络波动":ink=t.Info;bg=t.InfoBg;break;
+            case "设备":case "性能":ink=t.Warn;bg=t.WarnBg;break;
             case "整机中断":ink=t.Danger;bg=t.DangerBg;break;
-            case "无响应":case "软件崩溃":ink=t.Warn;bg=t.WarnBg;break;
+            case "启动失败":case "无响应":case "软件崩溃":ink=t.Warn;bg=t.WarnBg;break;
         }
     }
     internal void Bind(string stamp,string title,string note,string path){
@@ -108,9 +109,14 @@ internal sealed class IncidentButton : FlatActionButton {
         int x=Px(260),space=Width-x-Px(36);
         using(var f=UiTheme.Type(13,true))
         using(var small=UiTheme.Type(12)){
+            if(Tag is string && space>0){
+                UiPaint.Caption(g,Text,f,new Rectangle(x,0,space,Height/2),t.TextPrimary,true);
+                UiPaint.Caption(g,Note,small,new Rectangle(x,Height/2,space,Height/2),t.TextMuted,true);
+            }else{
             int w=Math.Min(space,TextRenderer.MeasureText(g,Text,f,Size.Empty,TextFormatFlags.NoPadding).Width+2);
             UiPaint.Caption(g,Text,f,new Rectangle(x,0,w,Height),t.TextPrimary,true);
             if(space-w>Px(48))UiPaint.Caption(g,Note,small,new Rectangle(x+w+Px(10),0,space-w-Px(10),Height),t.TextMuted,true);
+            }
         }
         using(var f=UiTheme.Type(18,true,true))UiPaint.Caption(g,"›",f,new Rectangle(Width-Px(32),0,Px(24),Height),hovered?t.AccentTeal:t.TextMuted2);
         if(Focused && ShowFocusCues)ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(ClientRectangle,-3,-3),ink,t.Surface);

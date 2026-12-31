@@ -62,8 +62,8 @@ internal static class FaultContext {
             var times=history.Where(e=>e.provider=="Microsoft-Windows-WHEA-Logger" && e.time<start && Analysis.WheaDevice(e)==id)
                 .Select(e=>e.time).ToArray();
             int overlap=smooth.Count(r=>times.Any(t=>t<=r.at && t>=r.at.AddMilliseconds(-r.ms)));
-            b.AppendLine("设备平稳期对照　"+id+"　"+(smooth.Length==0?"无可比窗口":overlap+"/"+smooth.Length+
-                " 个较早的平稳帧窗口也记录该设备事件")+"。仅限已查系统日志，不代表整机健康。");
+            b.AppendLine("位置平稳期对照　"+id+"　"+(smooth.Length==0?"无可比窗口":overlap+"/"+smooth.Length+
+                " 个较早的平稳帧窗口也记录该位置事件")+"。仅限已查系统日志，不代表整机健康。");
         }
         return b.ToString();
     }
@@ -83,7 +83,7 @@ internal static class FaultContext {
         }
         foreach(var id in rows.Where(e=>e.provider=="Microsoft-Windows-WHEA-Logger").Select(Analysis.WheaDevice).Where(x=>x!=null).Distinct()){
             int prior=history.Count(e=>e.provider=="Microsoft-Windows-WHEA-Logger" && e.time<at.AddMinutes(-5) && Analysis.WheaDevice(e)==id);
-            b.AppendLine("同设备对照　中断前五分钟 "+rows.Count(e=>e.provider=="Microsoft-Windows-WHEA-Logger" && Analysis.WheaDevice(e)==id)+
+            b.AppendLine("同一位置对照　中断前五分钟 "+rows.Count(e=>e.provider=="Microsoft-Windows-WHEA-Logger" && Analysis.WheaDevice(e)==id)+
                 " 次，更早的已查记录 "+prior+" 次。更早时段未必流畅，不能仅凭重复认定损坏。");
         }
         var last=samples.Where(s=>s.utc<=at.Ticks).OrderByDescending(s=>s.utc).FirstOrDefault();

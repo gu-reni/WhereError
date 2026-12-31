@@ -31,12 +31,14 @@ internal static class Tracking {
         string name=scene.app.Replace('\t',' ').Replace('\n',' ').Replace('\r',' ');
         File.AppendAllText(path,string.Join("\t",scene.to,scene.gameStart,name,scene.state=="已采样，发现帧异常"?1:0,scene.deep?1:0,
             scene.from>0?Math.Max(0,(scene.to-scene.from)/TimeSpan.TicksPerMillisecond):0,
-            (int)Math.Round(scene.peakMs),scene.pagingState!=1?-1:scene.concentrated?1:0,Mode(scene),scene.focusSince,scene.state==ProcessTraffic.Short?1:0)+"\r\n",Recorder.Utf8);
+            (int)Math.Round(scene.peakMs),scene.pagingState!=1?-1:scene.concentrated?1:0,Mode(scene),scene.focusSince,scene.state==ProcessTraffic.Short?1:0)+
+            (scene.intervalsUs!=null && scene.intervalsUs.Length==3?"\t"+string.Join("\t",scene.intervalsUs):"")+"\r\n",Recorder.Utf8);
     }
     internal sealed class Round {
         internal DateTime at;internal string name,session;internal bool bad,deep,brief;
         internal string mode=Normal;internal long focus;
         internal int ms,peak,paging=-1;
+        internal int intervals,medianUs,p99Us;
     }
     internal static IEnumerable<Round> Rounds(string root){
         var seen=new HashSet<string>();
@@ -48,11 +50,17 @@ internal static class Tracking {
                 string line;
                 while((line=reader.ReadLine())!=null){
                     var cols=line.Split('\t');long ticks;
-                    if((cols.Length!=5 && cols.Length!=8 && cols.Length!=11) || !long.TryParse(cols[0],out ticks) || ticks<1 || ticks>DateTime.MaxValue.Ticks)continue;
+                    if((cols.Length!=5 && cols.Length!=8 && cols.Length!=11 && cols.Length!=14) || !long.TryParse(cols[0],out ticks) || ticks<1 || ticks>DateTime.MaxValue.Ticks)continue;
                     var row=new Round{at=new DateTime(ticks,DateTimeKind.Utc),session=cols[1],name=cols[2],bad=cols[3]=="1",deep=cols[4]=="1"};
                     if(!seen.Add(cols[0]+"|"+cols[1]+"|"+row.name))continue;
-                    row.mode=cols.Length==11 && Modes.Contains(cols[8])?cols[8]:row.deep?Deep:Legacy;
-                    if(cols.Length==11){long.TryParse(cols[9],out row.focus);row.brief=cols[10]=="1";}
+                    row.mode=cols.Length>=11 && Modes.Contains(cols[8])?cols[8]:row.deep?Deep:Legacy;
+                    if(cols.Length>=11){long.TryParse(cols[9],out row.focus);row.brief=cols[10]=="1";}
+                    int count,p50,p99;
+                    if(cols.Length==14 && int.TryParse(cols[11],out count) && count>=44 && count<=8191 &&
+                        int.TryParse(cols[12],out p50) && p50>0 && p50<=40000 &&
+                        int.TryParse(cols[13],out p99) && p99>=p50 && p99<=12000000){
+                        row.intervals=count;row.medianUs=p50;row.p99Us=p99;
+                    }
                     if(cols.Length>=8){
                         int n;
                         if(int.TryParse(cols[5],out n) && n>0 && n<=12000)row.ms=n;
@@ -82,7 +90,17 @@ internal static class Tracking {
         int peak=rows.Max(r=>r.peak),covered=rows.Count(r=>r.paging>=0);
         return "有效 "+(duration==0?"未知":(valid.Sum(r=>(double)r.ms)*60/duration).ToString("0.#")+" 秒/分钟")+
             "　最长 "+(peak==0?"未知":peak+" ms")+"\r\n集中缺页 "+(covered==0?"未知":rows.Count(r=>r.paging==1)+"/"+covered)+
-            "　分页缺失 "+(rows.Length-covered)+" 窗";
+            "　分页缺失 "+(rows.Length-covered)+" 窗"+FrameStats(valid);
+    }
+    internal static string FrameStats(Round[] rows){
+        var valid=rows.Where(r=>r.intervals>=100 && r.ms>0 && r.mode!=Legacy).ToArray();
+        if(valid.Length==0 || valid.Any(r=>r.mode!=valid[0].mode || r.name!=valid[0].name))return "";
+        return "\r\n"+valid.Length+" 窗提交间隔中位值　P50 "+MedianMs(valid.Select(r=>r.medianUs))+
+            " / P99 "+MedianMs(valid.Select(r=>r.p99Us))+" ms";
+    }
+    static string MedianMs(IEnumerable<int> values){
+        var a=values.OrderBy(x=>x).ToArray();
+        return ((a[(a.Length-1)/2]+a[a.Length/2])/2000.0).ToString("0.00");
     }
     internal static string RepairFile {get{return Path.Combine(Folder,"repairs.tsv");}}
     internal static string BriefStats(Round[] rows){

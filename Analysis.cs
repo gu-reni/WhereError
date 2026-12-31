@@ -19,15 +19,20 @@ internal sealed class Fact {
 }
 internal static class Analysis {
     static string Stamp(DateTime utc){return utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");}
-    internal static List<Fact> Events(DateTime from,DateTime to,string filter,int limit,string channel="System"){
+    internal static List<Fact> Events(DateTime from,DateTime to,string filter,int limit,string channel="System",bool newest=true){
         Func<DateTime,string> iso=t=>t.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ",CultureInfo.InvariantCulture);
         string query="*[System[TimeCreated[@SystemTime >= '"+iso(from)+"' and @SystemTime <= '"+iso(to)+"'] and ("+filter+")]]";
-        var q=new EventLogQuery(channel,PathType.LogName,query){ReverseDirection=true};
+        var q=new EventLogQuery(channel,PathType.LogName,query){ReverseDirection=newest};
         var result=new List<Fact>();
         using(var reader=new EventLogReader(q)){
             for(int i=0;i<limit;i++)using(var ev=reader.ReadEvent()){
                 if(ev==null)break;
                 var xml=XDocument.Parse(ev.ToXml());
+                if(ev.ProviderName=="Microsoft-Windows-AppLocker" && ev.Id==8004){
+                    var blocked=StartupDiagnosis.BlockedFile(xml);
+                    blocked.time=ev.TimeCreated.Value.ToUniversalTime();blocked.record=ev.RecordId;
+                    result.Add(blocked);continue;
+                }
                 var fields=xml.Descendants().Where(x=>x.Name.LocalName=="Data").ToList();
                 var code=fields.FirstOrDefault(x=>(string)x.Attribute("Name")=="BugcheckCode");long number=0;
                 if(code!=null)long.TryParse(code.Value,out number);
@@ -291,7 +296,9 @@ internal static class Analysis {
             if(code.Success)clues.Add("蓝屏 "+code.Groups[1].Value);
             if(lines.Any(l=>l.StartsWith("已确认：Kernel-Power")))clues.Add("临界温度关机");
             if(lines.Any(l=>l.StartsWith("硬件线索：存在 WHEA")))clues.Add("WHEA");
-            foreach(var device in lines.Where(l=>l.StartsWith("同期 WHEA 设备　")).Distinct())signals.Add(device);
+            // PCI location and model alone cannot establish hardware identity across boots.
+            foreach(var location in lines.Where(l=>l.StartsWith("同期 WHEA 设备　")).Distinct())
+                signals.Add("WHEA 位置相同（不能确认同一硬件）　"+location.Substring("同期 WHEA 设备　".Length));
             if(lines.Any(l=>l.StartsWith("有迹象：估计中断前")))clues.Add("显示驱动超时");
             signals.AddRange(clues.Where(c=>c!="WHEA"));total++;
             text.AppendLine().Append(file==current?"本次　":"之前　").Append(Path.GetFileName(file).Substring(0,19).Replace('_',' ')).Append("　")

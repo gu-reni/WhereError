@@ -49,6 +49,7 @@ internal sealed class ApplicationIncident {
         string clue=managed.Success?"同名程序的托管异常 "+managed.Groups[1].Value:
             text.Contains("系统报告过资源耗尽")?"事件前系统报告过资源耗尽":
             text.Contains("显示驱动曾超时并恢复")?"事件前显示驱动曾超时并恢复":"";
+        if(!hang && text.Contains("启动线索  "))clue=Field(lines,"启动线索  ").TrimEnd('。')+(clue==""?"":"。"+clue);
         return new ApplicationIncident{at=at,name=name,version=version,module=module,code=code,hang=hang,path=path,
             id=at.Ticks+"|"+name.ToUpperInvariant()+"|"+hang+"|"+key,clue=clue};
     }

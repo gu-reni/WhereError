@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -7,7 +7,7 @@ using System.Text;
 
 internal static class SymptomReport {
     sealed class Hit {
-        internal string kind,app="",key,detail;
+        internal string kind,app="",key,detail,startup;
         internal DateTime at;
         internal int strength;
         internal ApplicationIncident incident;
@@ -32,7 +32,7 @@ internal static class SymptomReport {
         i+=prefix.Length;int end=text.IndexOf('\n',i);
         return text.Substring(i,(end<0?text.Length:end)-i).Trim();
     }
-    static DateTime Time(string s){
+    internal static DateTime Time(string s){
         DateTime t;
         if(s.Length>=23 && DateTime.TryParseExact(s.Substring(0,23),StutterReports.Clock,CultureInfo.InvariantCulture,DateTimeStyles.None,out t))return t;
         if(s.Length>=19 && DateTime.TryParseExact(s.Substring(0,19),"yyyy-MM-dd HH:mm:ss",CultureInfo.InvariantCulture,DateTimeStyles.None,out t))return t;
@@ -41,7 +41,7 @@ internal static class SymptomReport {
     static string Availability(int state){
         return state==1?"有同期窗口":state==2?"采集不完整":"无可确认记录";
     }
-    static string Session(string root,DateTime at){
+    internal static string Session(string root,DateTime at){
         string folder=Path.Combine(root,"sessions");
         if(!Directory.Exists(folder))return null;
         string key=Recorder.BootKey(at);
@@ -99,6 +99,16 @@ internal static class SymptomReport {
     static IEnumerable<Hit> Saved(string root,DateTime from,DateTime to){
         foreach(var file in ReportFiles.Reports(root)){
             string name=Path.GetFileName(file);
+            if(name.Contains("_软件启动失败_")){
+                if(!name.StartsWith(from.ToString("yyyy-MM-dd")) && !name.StartsWith(to.ToString("yyyy-MM-dd")))continue;
+                ProblemFact[] launches;
+                try{launches=RecentProblems.Read(file,File.GetLastWriteTimeUtc(file).Ticks);}
+                catch(IOException){continue;}catch(UnauthorizedAccessException){continue;}
+                foreach(var f in launches.Where(f=>f.kind=="启动失败" && f.At>=from && f.At<=to))
+                    yield return new Hit{kind="软件启动失败",app=f.app,key=f.key,at=f.At,strength=3,startup=f.startup,
+                        detail=f.source+"　"+StartupDiagnosis.Explain(f.startup)};
+                continue;
+            }
             bool machine=name.Contains("_整机诊断报告_"),game=GameArchive.IsGame(file);
             if(!machine && !game && !name.EndsWith("_自动卡顿线索.txt"))continue;
             if(!machine && !game && !name.StartsWith(from.ToString("yyyy-MM-dd")) && !name.StartsWith(to.ToString("yyyy-MM-dd")))continue;
@@ -238,7 +248,8 @@ internal static class SymptomReport {
                 advice=best.incident.hang?"核对应用无响应时的资源占用和等待情况。":"对照应用日志、版本变化和崩溃转储。";
             }else{
                 b.AppendLine(best.detail);
-                if(best.detail.Contains(PagingEvidence.Pressure))advice="关闭高内存后台应用后复测，比较游戏硬缺页和帧间隔。";
+                if(best.kind=="软件启动失败")advice=StartupDiagnosis.Next(best.startup);
+                else if(best.detail.Contains(PagingEvidence.Pressure))advice="关闭高内存后台应用后复测，比较游戏硬缺页和帧间隔。";
                 else if(best.detail.Contains(PagingEvidence.Storage) || best.kind=="存储设备异常")advice="核对磁盘响应延迟及读写进程，确认有无设备错误。";
                 else if(best.kind=="游戏卡顿")advice="打开本次曲线，核对帧间隔、分页和进程对照。";
                 else if(best.kind=="网络异常")advice="对照同期网关、公网延迟和进程流量覆盖。";

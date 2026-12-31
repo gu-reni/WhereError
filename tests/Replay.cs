@@ -121,6 +121,13 @@ internal static class Replay {
         var stamps=new List<long>{0};
         for(int i=1;i<100;i++)stamps.Add(stamps.Last()+(i==21 || i==45?90:16)*10000L);
         Check(ProcessTraffic.FrameEvidence(stamps)!=null && ProcessTraffic.FrameEvidence(stamps.Take(20).ToList())==null,"repeated long frames with an established baseline");
+        var ordered=new List<long>{0};
+        for(int i=1;i<=100;i++)ordered.Add(ordered.Last()+(i==100?50:i<=50?15:17)*10000L);
+        ordered.Reverse();
+        string explanation;long leftFrame,rightFrame;ProcessTraffic.IntervalStats distribution;
+        Check(ProcessTraffic.FrameEvidence(ordered,true,out leftFrame,out rightFrame,out explanation,out distribution)==null &&
+            distribution.count==100 && distribution.p50==16 && distribution.p99==17 && distribution.peak==50 &&
+            distribution.median==17,"one interval sort preserves legacy threshold and computes percentiles");
         var frozen=new List<long>{0};
         for(int i=1;i<85;i++)frozen.Add(frozen.Last()+(i==45?850:16)*10000L);
         long begin,end;
@@ -136,8 +143,8 @@ internal static class Replay {
         for(int i=0;i<5;i++){
             bool hitch=i<2;
             var cw=new ProcessComparison.Window{game=123,pid=13,at=baseTime.AddSeconds(i*30).Ticks,slow=hitch};
-            cw.rates["Updater（22 / 1）"]=new ProcessComparison.Rate{cpu=hitch?24:1,disk=hitch?12:0.1};
-            cw.rates["AlwaysBusy（23 / 2）"]=new ProcessComparison.Rate{cpu=30,disk=18};
+            cw.rates[new ProcessComparison.ProcessKey("Updater",22,1)]=new ProcessComparison.Rate{cpu=hitch?24:1,disk=hitch?12:0.1};
+            cw.rates[new ProcessComparison.ProcessKey("AlwaysBusy",23,2)]=new ProcessComparison.Rate{cpu=30,disk=18};
             finding=compareActivity.Observe(cw);
         }
         Check(finding.Contains("Updater CPU升高") && finding.Contains("Updater 磁盘读写升高") && finding.Contains("卡顿 2/2，平稳 0/3") && !finding.Contains("AlwaysBusy"),"later smooth controls distinguish repeated spikes from steady load");
@@ -170,8 +177,11 @@ internal static class Replay {
         power[0].interruption=baseTime;
         var conflict=Analysis.Report(power,new List<Fact>(),new List<Sample>{lastSample},0,baseTime.AddHours(10));
         Check(conflict.Contains("时间冲突") && !conflict.Contains("6008 估计中断于"),"conflicting 6008 cannot override sample");
-        var pressure=Enumerable.Range(0,11).Select(i=>new Dictionary<string,long>{{"Growing / 1",i*65000000L},{"Stable / 2",900000000L}});
-        Check(Health.Trend(pressure).Contains("Growing") && !Health.Trend(pressure).Contains("Stable"),"memory trend excludes stable processes");
+        var growth=new ResourceGrowth();string trend="";
+        for(int i=0;i<=10;i++)trend=growth.Observe(baseTime.AddMinutes(i).Ticks,new Dictionary<int,ProcessComparison.Counter>{
+            {1,new ProcessComparison.Counter{name="Growing",born=1,threads=1,privateBytes=i*65000000L}},
+            {2,new ProcessComparison.Counter{name="Stable",born=2,threads=1,privateBytes=900000000L}}});
+        Check(trend.Contains("Growing") && !trend.Contains("Stable"),"memory trend excludes stable processes");
         Check(Health.Difference("Driver 1",new[]{"Driver 2"},baseTime).Contains("Driver 1") && Health.Difference("",new[]{"Driver 1"},baseTime)=="","first inventory is a baseline, changes retain old versions");
         var sessions=Enumerable.Range(-10,20).Select(i=>new Tracking.Round{at=baseTime.AddMinutes(i),bad=i<0,session=i<0?"a":"b"});
         Check(Tracking.Compare(sessions,baseTime).Contains("-100") && Tracking.Compare(sessions.Take(3),baseTime).Contains("暂不判断"),"repair comparison requires adequate controls");
@@ -336,6 +346,14 @@ internal static class Replay {
             var profileScene=new FrameScene{app="Sample",gameStart=before.Ticks,to=when.Ticks,state="已采样，发现帧异常"};
             Tracking.Record(autoRoot,profileScene);
             Check(Tracking.Rounds(autoRoot).Single().bad,"game profile persisted independently of report creation");
+            profileScene.to+=TimeSpan.TicksPerMinute;profileScene.from=profileScene.to-4*TimeSpan.TicksPerSecond;
+            profileScene.mode=Tracking.Game;profileScene.intervalsUs=new[]{240,16667,18880};
+            Tracking.Record(autoRoot,profileScene);
+            var mixedHistory=Tracking.Rounds(autoRoot).ToArray();
+            Check(mixedHistory.Length==2 && mixedHistory.Count(r=>r.intervals==240 && r.medianUs==16667 && r.p99Us==18880)==1 &&
+                Tracking.Details(mixedHistory).Contains("P99"),"legacy plus percentile game windows roundtrip");
+            Check(Tracking.FrameStats(new[]{new Tracking.Round{intervals=99,ms=4000}})=="" &&
+                Tracking.FrameStats(new[]{new Tracking.Round{intervals=100,ms=4000},new Tracking.Round{intervals=101,mode=Tracking.Game,ms=4000}})=="","no short or mixed-mode percentile estimates");
             var old=Path.Combine(autoRoot,"2025-11-02_01-00-01_整机诊断报告_x.txt");
             File.WriteAllText(old,"已确认：Windows 报告蓝屏，停止码 0x116。\n—— 上次运行报告快照 ——\n硬件线索：存在 WHEA 硬件记录。");
             string compare=Analysis.CompareReboots(autoRoot,Path.Combine(autoRoot,"2026-12-01_01-00-00_整机诊断报告_x.txt"),"没有可归入上次启动的有效采样。");
@@ -561,7 +579,7 @@ internal static class Replay {
         var h=new ProcessComparison();
         var memory=new PagingEvidence{total=12288,available=280,seconds=4,faults=180,reads=150,input=3600,latency=52,output=512};
         var bad=new ProcessComparison.Window{paging=memory,at=1,game=3,pid=8,slow=true,incident=42};
-        bad.rates["Secret"]=new ProcessComparison.Rate{disk=102};h.Observe(bad);
+        bad.rates[new ProcessComparison.ProcessKey("Secret",24,3)]=new ProcessComparison.Rate{disk=102};h.Observe(bad);
         string first=h.PagingReport(bad);
         Check(first.Contains("后台读写较多") && first.Contains("102 MiB/s") && !first.Contains("较强关联"),"background transfer weakens attribution");
         for(int i=0;i<6;i++){
@@ -630,6 +648,14 @@ internal static class Replay {
         Check(auto.Update(reuse)==22000 && reuse.automatic==null,"focus change clears incident even with identical PID");
         Check(auto.Update(make("UnknownGame",4,true,"有效帧不足"))==7000,"renderer recognized again");
         Check(auto.Update(make("chrome",5,true,"已采样，未发现帧异常"))==22000,"browser does not promote by rendering alone");
+        foreach(var desktopName in new[]{"Weixin","WECHAT","chrome","Discord"}){
+            Check(new[]{ProcessTraffic.Short,ProcessTraffic.Edge,"已采样，发现帧异常"}.All(state=>{
+                var sample=make(desktopName,5,true,state);
+                return auto.Update(sample)==22000 && sample.automatic==null;
+            }),"desktop redraw does not enter game burst "+desktopName);
+        }
+        Check(auto.Update(make("TFTTencentClient-Win64-Shipping",6,true,ProcessTraffic.Short))==1000,
+            "real game still triggers short stall burst after desktop focus");
         Check(auto.Update(make("Rare",6,true,"采集丢失"))==22000,"lost frame events do not promote");
         Check(auto.Update(make("Rare",6,true,ProcessTraffic.Short))==1000,"first anomaly without history raises coverage");
         now+=46*TimeSpan.TicksPerSecond;
@@ -1016,8 +1042,32 @@ internal sealed partial class Dashboard {
             File.WriteAllText(marker,"8");
             if(App.SetupCurrent(marker))throw new Exception("v2.4 upgrade skipped");
             File.WriteAllText(marker,"9");
-            if(!App.SetupCurrent(marker))throw new Exception("v2.4 reinstall loop");
-            Console.WriteLine("PASS v2.5 installation marker distinguishes v2.4");
+            if(App.SetupCurrent(marker))throw new Exception("v2.5 upgrade skipped");
+            File.WriteAllText(marker,"10");
+            if(App.SetupCurrent(marker))throw new Exception("phase one upgrade skipped");
+            File.WriteAllText(marker,"11");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 11");
+            File.WriteAllText(marker,"12");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 12");
+            File.WriteAllText(marker,"13");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 13");
+            File.WriteAllText(marker,"14");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 14");
+            File.WriteAllText(marker,"15");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 15");
+            File.WriteAllText(marker,"16");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 16");
+            File.WriteAllText(marker,"17");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 17");
+            File.WriteAllText(marker,"18");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 18");
+            File.WriteAllText(marker,"19");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 19");
+            File.WriteAllText(marker,"20");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 20");
+            File.WriteAllText(marker,"21");
+            if(!App.SetupCurrent(marker))throw new Exception("v3.0 reinstall loop");
+            Console.WriteLine("PASS v3.0 release marker distinguishes earlier development builds");
             long end=DateTime.UtcNow.Ticks;
             var file=Path.Combine(root,"01.log");
             Func<int,int,string> line=(seconds,temp)=>Recorder.Encode(new Sample{utc=end-seconds*TimeSpan.TicksPerSecond,
@@ -1057,6 +1107,10 @@ internal sealed partial class Dashboard {
         }
         var original=Size;
         Size=MinimumSize;
+        var importButton=Controls.Find("importIssue",true).Single();
+        if(!importButton.Visible || importButton.Right>importButton.Parent.ClientSize.Width ||
+            importButton.Bottom>importButton.Parent.ClientSize.Height || importButton.Left<homeScope.Right)
+            throw new Exception("home import action clipped");
         if(Math.Abs(rail.Width-UiTheme.Px(this,204))>2 || Math.Abs(header.Height-UiTheme.Px(this,58))>2 ||
            stageSub.Right>action.Left || mode.Parent.Top<navigation[5].Bottom ||
            report.Parent.Bottom>homePage.ClientRectangle.Height || recentList.Height<UiTheme.Px(this,64))
@@ -1072,6 +1126,11 @@ internal sealed partial class Dashboard {
         SetAttention(3);
         mode.PerformClick();
         if(!Theme.Dark || navigation[1].Count!=3 || stage.BackColor!=Theme.CanvasBg)throw new Exception("theme switch");
+        BindHome(new[]{new ProblemCard{time="2026-12-30 21:05:00",badge="软件",title="3 次 · 确认后复发 · "+new string('长',120),note="先试　"+new string('测',120),key="test"}});
+        using(var image=new Bitmap(rows[0].Width,rows[0].Height))rows[0].DrawToBitmap(image,rows[0].ClientRectangle);
+        if(!rows[0].AccessibleName.Contains("先试") || !rows[0].AccessibleName.Contains("确认后复发"))
+            throw new Exception("home card accessible content");
+        Console.WriteLine("PASS home import at minimum size and long Chinese recurrence in dark mode");
         mode.PerformClick();SetAttention(0);
         Console.WriteLine("PASS embedded diagnostics, navigation, attention badge and theme switch");
     }
@@ -1137,8 +1196,11 @@ internal sealed partial class Dashboard {
             File.WriteAllText(file,"当前报告测试内容");
             ReadReport(file,true);
             using(var view=OwnedForms.Single()){
-                var box=view.Controls.OfType<TextBox>().Single();
-                if(box.SelectionLength!=0)throw new Exception("live report starts selected");
+                var pages=view.Controls.OfType<TabControl>().Single();
+                var box=pages.TabPages[1].Controls.OfType<TextBox>().Single();
+                var reader=(RichTextBox)pages.SelectedTab.Controls.Find("formattedReport",true).Single();
+                if(box.SelectionLength!=0 || reader.SelectionLength!=0 || reader.Text!=box.Text || !reader.ReadOnly || reader.DetectUrls)
+                    throw new Exception("live report should be read-only, unselected, and match original");
             }
         }finally{File.Delete(file);}
     }

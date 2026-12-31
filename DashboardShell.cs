@@ -58,16 +58,19 @@ internal sealed partial class Dashboard {
         foot.Controls.Add(mode);
 
         header.Width=ClientSize.Width-rail.Width;
-        stageTitle.Bounds=new Rectangle(22,7,header.Width-310,24);stageTitle.Font=UiTheme.Type(16,true);
-        stageSub.Bounds=new Rectangle(22,32,header.Width-310,20);stageSub.Font=UiTheme.Type(11.5f);
+        stageTitle.Bounds=new Rectangle(22,7,header.Width-442,24);stageTitle.Font=UiTheme.Type(16,true);
+        stageSub.Bounds=new Rectangle(22,32,header.Width-442,20);stageSub.Font=UiTheme.Type(11.5f);
         stageTitle.Anchor=stageSub.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top;
         stageSub.AutoEllipsis=true;
+        var review=new FlatActionButton{Text=RecentReview.Title,Name="recentReview",Glyph=UiIcon.History};
+        review.Click+=(o,e)=>ReviewRecent();
+        review.Bounds=new Rectangle(header.Width-400,12,124,34);
         var diagnose=new FlatActionButton{Text="按症状诊断",Glyph=UiIcon.Search};
         diagnose.Click+=(o,e)=>OpenTools(1);
         diagnose.Bounds=new Rectangle(header.Width-268,12,116,34);
         action.Bounds=new Rectangle(header.Width-144,12,120,34);action.Variant=ActionStyle.Primary;
-        diagnose.Anchor=action.Anchor=AnchorStyles.Top|AnchorStyles.Right;
-        header.Controls.AddRange(new Control[]{stageTitle,stageSub,diagnose,action,new Panel{Dock=DockStyle.Bottom,Height=1}});
+        review.Anchor=diagnose.Anchor=action.Anchor=AnchorStyles.Top|AnchorStyles.Right;
+        header.Controls.AddRange(new Control[]{stageTitle,stageSub,review,diagnose,action,new Panel{Dock=DockStyle.Bottom,Height=1}});
         home.Visible=sensorsView.Visible=tabs.Visible=false;
         stage.Controls.AddRange(new Control[]{home,sensorsView,tabs});
         BuildTools();
@@ -106,6 +109,7 @@ internal sealed partial class Dashboard {
     }
     void SetHeading(int page,string title,string sub){
         currentPage=page;stageTitle.Text=title;stageSub.Text=sub;
+        if(page==0 && homeScope!=null)RefreshHome(false);
         for(int i=0;i<navigation.Length;i++){
             var item=navigation[i];item.Active=i==page;item.Invalidate();
         }

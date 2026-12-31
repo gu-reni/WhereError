@@ -130,7 +130,7 @@ internal sealed partial class Dashboard {
         }catch(IOException){}catch(UnauthorizedAccessException){}
         return "";
     }
-    void ShowRecent(string[] recent,string caption){
+    void ShowRecent(string caption){
         var parts=(caption??"").Split(new[]{'　'},2);
         string name=parts.Length>1?parts[1]:"故障报告";
         if(latestIncidentPath!=null && name=="游戏会话卡顿"){
@@ -141,18 +141,7 @@ internal sealed partial class Dashboard {
         latestIncident.Enabled=latestIncidentPath!=null;
         latestIncident.Set(latestIncident.Enabled?"最近异常 · "+labels[0]:"最近异常 · 暂无记录",
             latestIncident.Enabled?(labels.Length>1?labels[1]+" · ":"")+parts[0]:"有新记录时将在这里显示");
-        SetRowCount(recent.Length);
-        for(int i=0;i<recent.Length;i++){
-            string path=recent[i];
-            var row=rows[i];
-            var stamp=File.GetLastWriteTimeUtc(path);
-            if(row.Path==path && stamp.Equals(row.Tag))continue;
-            var fields=FaultChart.ArchiveCaption(path).Split(new[]{'　'},2);
-            string title=fields.Length>1?fields[1]:"故障报告";
-            var app=Regex.Match(title,@"^(软件崩溃|软件无响应)\s+(.+?\.exe)\b",RegexOptions.IgnoreCase);
-            if(app.Success)title=app.Groups[1].Value+" · "+app.Groups[2].Value+(FaultChart.Daily(path)?" · 当日汇总":"");
-            row.Bind(fields[0],title,Evidence(path,title),path);row.Tag=stamp;
-        }
+        RefreshHome(false);
     }
     int visibleRows=-1;
     void SetRowCount(int n){
