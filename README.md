@@ -326,6 +326,12 @@ WhereError 是一款中文 Windows 托盘工具。它在本机记录硬件读数
 
 `-NewVersion` 会在编译前退出当前会话的 WhereError 托盘程序并停止记录和传感器服务。构建脚本校验离线依赖的 SHA-256，生成或覆盖根目录的 `WhereError.exe`。如需继续监控，请在构建后打开程序并恢复记录。测试覆盖短停顿归因、连续卡顿补齐、多次修复、跨午夜查询、黑屏恢复、硬件错误、脱敏导出和日志截断恢复等情形。
 
+## 开源许可
+
+WhereError 中由 gu-reni 创作且有权授权的源代码及文档采用 [MIT License](LICENSE)，保留版权及许可声明即可使用、修改及分发。
+
+第三方组件及其各自的文件、二进制、安装程序和许可声明不适用本项目的 MIT 许可，仍遵循各自的上游许可和分发条款；包括下文列出的 LibreHardwareMonitor 与 PawnIO。请保留对应的许可文本和声明。
+
 ## 第三方组件
 
 传感器读取使用 [LibreHardwareMonitor 0.9.6](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/v0.9.6)，底层硬件访问使用 [PawnIO 2.2.0](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0)。组件来源与许可见 [第三方说明](vendor/ThirdParty.txt)、[LibreHardwareMonitor 许可证](vendor/LibreHardwareMonitor-LICENSE.txt)及[上游声明](vendor/Upstream-notices.txt)。
