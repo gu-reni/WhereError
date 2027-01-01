@@ -47,12 +47,13 @@ internal sealed class RunReports {
         using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
         using(var reader=new StreamReader(file))return reader.ReadToEnd();
     }
-    internal static void Write(string path,string text){
+    internal static void Write(string path,string text){Write(path,text,true);}
+    internal static void Write(string path,string text,bool durable){
         string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
             using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             using(var writer=new StreamWriter(file,new UTF8Encoding(true))){
-                writer.Write(text);writer.Flush();file.Flush(true);
+                writer.Write(text);writer.Flush();if(durable)file.Flush(true);
             }
             if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
         }finally{File.Delete(temp);}

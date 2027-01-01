@@ -26,14 +26,18 @@ internal sealed class Health {
     }
     internal void Start(){
         new Thread(delegate(){
-            int pass=0,due=0;
+            int pass=0,due=0;DateTime marked=DateTime.MinValue;
             while(!Recorder.Shutdown.WaitOne(pass==0?8000:60000)){
                 try{
                     var rows=ProcessComparison.Snapshot();
+                    var checkAt=DateTime.UtcNow;
+                    if(marked!=checkAt.ToLocalTime().Date)try{
+                        HistoryInsights.Mark(root,checkAt);marked=checkAt.ToLocalTime().Date;
+                    }catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex.GetType().Name);}
                     long now=DateTime.UtcNow.Ticks;
                     try{selfMonitor.Observe(root,now,rows);}
                     catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex.GetType().Name);}
-                    string trends=growth.Update(root,now,rows);
+                    string trends=growth.Update(root,now,rows)+"\r\n"+Hardware.GraphicsTrend.note;
                     try{SoftwareConflicts.Observe(root,now,rows);}
                     catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex.GetType().Name);}
                     // Defer the WMI inventory during enhanced capture. Keep per-minute counters on schedule.
@@ -41,7 +45,7 @@ internal sealed class Health {
                         Inspect();due=pass+15;
                     }
                     string text="检查于 "+RunReports.Stamp(DateTime.UtcNow)+"\r\n"+trends+"\r\n"+string.Join("\r\n",findings);
-                    RunReports.Write(Path.Combine(root,FileName),text);
+                    RunReports.Write(Path.Combine(root,FileName),text,false);
                 }catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex.Message);}
                 pass++;
             }

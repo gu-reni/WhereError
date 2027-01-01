@@ -32,15 +32,16 @@ internal static class Tracking {
         File.AppendAllText(path,string.Join("\t",scene.to,scene.gameStart,name,scene.state=="已采样，发现帧异常"?1:0,scene.deep?1:0,
             scene.from>0?Math.Max(0,(scene.to-scene.from)/TimeSpan.TicksPerMillisecond):0,
             (int)Math.Round(scene.peakMs),scene.pagingState!=1?-1:scene.concentrated?1:0,Mode(scene),scene.focusSince,scene.state==ProcessTraffic.Short?1:0)+
-            (scene.intervalsUs!=null && scene.intervalsUs.Length==3?"\t"+string.Join("\t",scene.intervalsUs):"")+"\r\n",Recorder.Utf8);
+            (scene.intervalsUs!=null && scene.intervalsUs.Length==3?"\t"+string.Join("\t",scene.intervalsUs)+(scene.slowUs!=null && scene.durationUs>0?"\t"+scene.durationUs+"\t"+string.Join(",",scene.slowUs):""):"")+"\r\n",Recorder.Utf8);
     }
     internal sealed class Round {
         internal DateTime at;internal string name,session;internal bool bad,deep,brief;
         internal string mode=Normal;internal long focus;
         internal int ms,peak,paging=-1;
         internal int intervals,medianUs,p99Us;
+        internal long durationUs;internal int[] slowUs;
     }
-    internal static IEnumerable<Round> Rounds(string root){
+    internal static IEnumerable<Round> Rounds(string root,bool tails=false){
         var seen=new HashSet<string>();
         foreach(string suffix in new[]{".previous",""}){
             string file=Path.Combine(root,"games.tsv"+suffix);
@@ -50,16 +51,17 @@ internal static class Tracking {
                 string line;
                 while((line=reader.ReadLine())!=null){
                     var cols=line.Split('\t');long ticks;
-                    if((cols.Length!=5 && cols.Length!=8 && cols.Length!=11 && cols.Length!=14) || !long.TryParse(cols[0],out ticks) || ticks<1 || ticks>DateTime.MaxValue.Ticks)continue;
+                    if((cols.Length!=5 && cols.Length!=8 && cols.Length!=11 && cols.Length!=14 && cols.Length!=16) || !long.TryParse(cols[0],out ticks) || ticks<1 || ticks>DateTime.MaxValue.Ticks)continue;
                     var row=new Round{at=new DateTime(ticks,DateTimeKind.Utc),session=cols[1],name=cols[2],bad=cols[3]=="1",deep=cols[4]=="1"};
                     if(!seen.Add(cols[0]+"|"+cols[1]+"|"+row.name))continue;
                     row.mode=cols.Length>=11 && Modes.Contains(cols[8])?cols[8]:row.deep?Deep:Legacy;
                     if(cols.Length>=11){long.TryParse(cols[9],out row.focus);row.brief=cols[10]=="1";}
                     int count,p50,p99;
-                    if(cols.Length==14 && int.TryParse(cols[11],out count) && count>=44 && count<=8191 &&
+                    if(cols.Length>=14 && int.TryParse(cols[11],out count) && count>=44 && count<=8191 &&
                         int.TryParse(cols[12],out p50) && p50>0 && p50<=40000 &&
                         int.TryParse(cols[13],out p99) && p99>=p50 && p99<=12000000){
                         row.intervals=count;row.medianUs=p50;row.p99Us=p99;
+                        if(tails && cols.Length==16)GamePerformance.Parse(row,cols[14],cols[15]);
                     }
                     if(cols.Length>=8){
                         int n;

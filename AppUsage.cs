@@ -16,6 +16,7 @@ internal sealed class AppUsage {
     Entry current;
     bool ready;
     readonly string folder;
+    readonly GuiGrowth gui=new GuiGrowth();
     internal AppUsage(string folder){this.folder=folder;}
     internal sealed class Entry {
         internal string identity,version;
@@ -55,6 +56,7 @@ internal sealed class AppUsage {
                 if(current!=null){
                     if(!ready){Directory.CreateDirectory(folder);ready=true;}
                     Append(folder,current,from,at);
+                    gui.Observe(folder,id,current.born,at);
                 }
             }catch(Exception ex){ready=false;Trace.WriteLine("前台样本跳过 "+ex.GetType().Name);}
             finally{Interlocked.Exchange(ref pending,0);worker.Priority=previous;}

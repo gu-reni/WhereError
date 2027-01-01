@@ -1,10 +1,10 @@
-﻿param([ValidateRange(0,20)][int]$Cycles=0,[switch]$Queue,[switch]$SyncClient,[ValidateSet('v2.5','v3.0','v3.1')][string]$Baseline='v2.5')
+﻿param([ValidateRange(0,20)][int]$Cycles=0,[switch]$Queue,[switch]$SyncClient,[ValidateSet('v2.5','v3.0','v3.1','v3.2')][string]$Baseline='v2.5')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $root=Join-Path $env:TEMP ('WECompare-'+[guid]::NewGuid())
 [void][IO.Directory]::CreateDirectory($root)
 try{
-    $expected=@{'v3.1'='5389df222948de992be0eb38f074e5a8b4ab0232';'v2.5'='b5d532baa48ebfa12b9d28bd71cf22f47f5fa2fb';'v3.0'='443309b3dfc79d5875e4a3e477ccbb2b50b12b9b'}
+    $expected=@{'v3.2'='69491c738166de27e8b2def58f6e95e4b00f4782';'v3.1'='5389df222948de992be0eb38f074e5a8b4ab0232';'v2.5'='b5d532baa48ebfa12b9d28bd71cf22f47f5fa2fb';'v3.0'='443309b3dfc79d5875e4a3e477ccbb2b50b12b9b'}
     $rev=git rev-parse "$Baseline^{commit}"
     if($rev -ne $expected[$Baseline]){throw 'Unexpected baseline'}
     git archive --format=zip "--output=$root\source.zip" $rev -- ':(top,glob)*.cs'

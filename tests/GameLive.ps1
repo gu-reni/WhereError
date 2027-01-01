@@ -19,7 +19,7 @@ function Get-DemoIntervals([long]$born){
     if(!(Test-Path -LiteralPath $file)){return}
     Get-Content -LiteralPath $file -Encoding UTF8 -Tail 48 | ForEach-Object {
         $c=$_.Split([char]9)
-        if(($c.Length -eq 11 -or $c.Length -eq 14) -and $c[2] -eq 'TrashJet-Win64-Shipping' -and [long]$c[1] -eq $born){
+        if(($c.Length -eq 11 -or $c.Length -eq 14 -or $c.Length -eq 16) -and $c[2] -eq 'TrashJet-Win64-Shipping' -and [long]$c[1] -eq $born){
             [pscustomobject]@{Mode=$c[8];Count=$c[11];P50=if($c[12]){[int]$c[12]/1000};P99=if($c[13]){[int]$c[13]/1000};Peak=$c[6];Stall=$c[3];Short=$c[10]}
         }
     }

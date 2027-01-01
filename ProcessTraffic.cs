@@ -21,6 +21,8 @@ public sealed class FrameScene {
     public long baselineFrom {get;set;}
     public double peakMs {get;set;}
     public int[] intervalsUs {get;set;}
+    public int[] slowUs {get;set;}
+    public long durationUs {get;set;}
     public bool concentrated {get;set;}
     public string automatic {get;set;}
     public int trafficState {get;set;}
@@ -132,6 +134,17 @@ internal static class ProcessTraffic {
         window.top=best;
         return window;
     }
+    // Preserve the upper tail of a confirmed chain only. Never mix different swap chains.
+    internal static void Tail(FrameScene scene,List<long> stamps,IntervalStats stats){
+        int n=stamps.Count-1;
+        if(n<44 || n>8191)return;
+        scene.durationUs=(stamps[n]-stamps[0]+5)/10;
+        double[] sorted=stats.sorted;
+        if(sorted==null || stats.count!=n)return;
+        var tail=new int[Math.Min(n,96)];
+        for(int i=0;i<tail.Length;i++)tail[i]=(int)Math.Round(sorted[n-1-i]*1000);
+        scene.slowUs=tail;
+    }
     internal static string FrameEvidence(List<long> stamps){
         long start,end;return FrameEvidence(stamps,false,out start,out end);
     }
@@ -147,6 +160,7 @@ internal static class ProcessTraffic {
     internal struct IntervalStats {
         internal int count;
         internal double median,p50,p99,peak;
+        internal double[] sorted;
     }
     static double Gap(List<long> stamps,int i){return (stamps[i+1]-stamps[i])/10000.0;}
     // Each frame worker reuses at most 16 KiB. Never sort stale entries from larger windows.
@@ -163,7 +177,7 @@ internal static class ProcessTraffic {
         for(int i=0;i<count;i++)gaps[i]=Gap(stamps,i);
         Array.Sort(gaps,0,count);
         double median=gaps[count/2];
-        stats.count=count;stats.median=median;stats.peak=gaps[count-1];
+        stats.sorted=gaps;stats.count=count;stats.median=median;stats.peak=gaps[count-1];
         stats.p50=(gaps[(count-1)/2]+median)/2;
         stats.p99=gaps[(99*count-1)/100];
         if(median<1 || median>40)return null;
@@ -299,8 +313,10 @@ internal static class ProcessTraffic {
                 if(paired && (normal || evidence!=null)){
                     scene.gameStart=proc.StartTime.ToUniversalTime().Ticks;
                     // Chains are visited in descending sample count. Do not pool multiple swap chains.
-                    if(scene.intervalsUs==null || evidence!=null)
+                    if(scene.intervalsUs==null || evidence!=null){
                         scene.intervalsUs=new[]{stats.count,(int)Math.Round(stats.p50*1000),(int)Math.Round(stats.p99*1000)};
+                        Tail(scene,chain.Value,stats);
+                    }
                 }
                 if(normal || evidence!=null){
                     var w=paired?ProcessComparison.Delta(initialCounts,finalCounts,counterClock.Elapsed.TotalSeconds,proc.Id,paging):null;
@@ -330,7 +346,7 @@ internal static class ProcessTraffic {
             }}catch(ArgumentException){}catch(InvalidOperationException){}catch(Win32Exception){}
         }
         if(result.frameEvidence==null){
-            if(uncertain){if(scene.state!=Edge)scene.state="有效帧不足";scene.gameStart=0;scene.intervalsUs=null;scene.pagingState=scene.processState=0;}
+            if(uncertain){if(scene.state!=Edge)scene.state="有效帧不足";scene.gameStart=0;scene.intervalsUs=null;scene.slowUs=null;scene.durationUs=0;scene.pagingState=scene.processState=0;}
             else if(control!=null){
                 result.comparison=comparison.Observe(control);
                 result.updates=comparison.LaterAll(control);result.controlFor=control.incident;
@@ -358,7 +374,7 @@ internal static class ProcessTraffic {
             var file=new Logfile{loggerName=name,mode=0x10000100,callback=Marshal.GetFunctionPointerForDelegate(receive)};
             reader=OpenTraceW(ref file);if(reader==ulong.MaxValue)throw new Win32Exception(Marshal.GetLastWin32Error());
             var handles=new[]{reader};
-            consumer=new Thread(delegate(){readStatus=ProcessTrace(handles,1,IntPtr.Zero,IntPtr.Zero);}){IsBackground=true};
+            consumer=new Thread(delegate(){readStatus=ProcessTrace(handles,1,IntPtr.Zero,IntPtr.Zero);}){IsBackground=true,Priority=ThreadPriority.BelowNormal};
             consumer.Start();
             window.start=DateTime.UtcNow.Ticks;watch.Start();
             // IPv4 (0x10) and IPv6 (0x20) are the manifest keywords for TCP/UDP events.

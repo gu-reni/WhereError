@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
@@ -97,7 +97,7 @@ internal sealed class NetworkMonitor {
     long lastTick,bytesIn,bytesOut,errors,drops;
     readonly StutterReports stutters;
     internal NetworkMonitor(string root){this.root=root;stutters=new StutterReports(root);}
-    internal void Start(){worker=new Thread(Loop){Name="Network diagnosis",IsBackground=true};worker.Start();}
+    internal void Start(){worker=new Thread(Loop){Name="Network diagnosis",IsBackground=true,Priority=ThreadPriority.BelowNormal};worker.Start();}
     internal void Join(){if(worker!=null)worker.Join(3000);}
 
     // Windows x64 SOCKADDR_INET and MIB_IPFORWARD_ROW2 (netioapi.h).

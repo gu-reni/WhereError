@@ -27,7 +27,7 @@ internal sealed class SelfMonitor {
         }
         string current=buffer.ToString(),both=previous+current;
         previous=current;
-        RunReports.Write(Path.Combine(root,FileName),both);
+        RunReports.Write(Path.Combine(root,FileName),both,false);
     }
     [StructLayout(LayoutKind.Sequential)]
     struct ServiceStatus {internal int type,state,controls,error,specific,checkpoint,hint,pid,flags;}
@@ -103,7 +103,7 @@ internal sealed class SelfMonitor {
     }
     internal static Result Read(string root){
         int tray;
-        using(var p=Process.GetCurrentProcess())tray=p.Id;
+        using(var p=Process.GetCurrentProcess())tray=TrayHost.OwnerPid>0?TrayHost.OwnerPid:p.Id;
         var ids=new[]{ServiceId(App.ServiceName),ServiceId(SensorService.NameOnSystem),tray};
         string path=Path.Combine(root,FileName),cache="";
         try{if(File.Exists(path) && new FileInfo(path).Length<=4096)cache=RunReports.Read(path);}
@@ -120,6 +120,8 @@ internal sealed class SelfMonitor {
         }
         var recorder=result.items[0].current;
         result.health=HealthReport(root,now,recorder==null?0:recorder.born);
+        if(TrayHost.OwnerPid>0)using(var p=Process.GetCurrentProcess())
+            result.health="当前界面另占 "+(p.PrivateMemorySize64/1048576.0).ToString("0.0")+" MiB，关闭后释放。  "+result.health;
         return result;
     }
     internal static string Storage(params string[] folders){
@@ -174,7 +176,7 @@ internal sealed partial class Dashboard {
         var table=Grid(6);table.AutoSize=false;table.RowCount=4;table.Padding=new Padding(14,8,10,8);table.BackColor=t.Surface;
         table.Margin=new Padding(0,8,0,0);grid.Controls.Add(table,0,3);
         foreach(int w in new[]{22,15,18,13,12,20})table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,w));
-        string[] heads={"进程","平均 CPU","私有内存","句柄","线程","区间写入"},names={"记录服务","传感器服务","托盘与界面"};
+        string[] heads={"进程","平均 CPU","私有内存","句柄","线程","区间写入"},names={"记录服务","传感器服务","后台托盘"};
         var cells=new Label[3,5];
         for(int i=0;i<4;i++){
             table.RowStyles.Add(new RowStyle(SizeType.Percent,25));
@@ -184,7 +186,7 @@ internal sealed partial class Dashboard {
                 table.Controls.Add(cell,j,i);
             }
         }
-        grid.Controls.Add(label("内存、句柄与线程为打开或手动刷新时的快照。写入含管道等进程 I/O，折算值不代表实际磁盘写入量。\r\n仅在三进程数据齐全时合计。采样约每分钟一次，缺失数据标为 —。",body,t.TextMuted),0,4);
+        grid.Controls.Add(label("内存、句柄与线程为打开或手动刷新时的快照。写入含管道等进程 I/O，折算值不代表实际磁盘写入量。\r\n仅合计后台三进程，另开的界面未计入。采样约每分钟一次，缺失数据标为 —。",body,t.TextMuted),0,4);
         var health=label("",body,t.TextSecondary);health.Name="monitorHealth";health.BackColor=t.Surface;health.Padding=new Padding(14,4,14,4);
         grid.Controls.Add(health,0,5);
         var foot=new Panel{Dock=DockStyle.Fill,Margin=new Padding(0,10,0,0)};

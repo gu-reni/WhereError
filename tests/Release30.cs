@@ -36,6 +36,17 @@ internal sealed partial class Dashboard {
             var index=new RecentProblems(root);index.Load(root,64,false);
             var f=index.Groups(false).First()[0];
             using(var page=new Dashboard(false,true)){
+                if(Path.GetFileName(output)=="v3.3"){
+                    var day=start.ToLocalTime().Date;
+                    var sample=InsightsReplay.Demo(day);
+                    var calendar=page.InsightsWindow(root,root,sample,day);calendar.Owner=page;
+                    ExampleShot(calendar,output,"calendar",()=>calendar.Controls.Find("insightTab0",true).Single().Enabled);
+                    page.Theme=UiTheme.DarkMode;
+                    var games=page.InsightsWindow(root,root,sample,day);games.Owner=page;
+                    games.Shown+=(o,e)=>((Button)games.Controls.Find("insightTab1",true).Single()).PerformClick();
+                    ExampleShot(games,output,"game",()=>games.Controls.Find("insightDetails",true).Single().Text.Contains("采样概览"));
+                    return;
+                }
                 if(Path.GetFileName(output)=="v3.2"){
                     var recap=new Recap(f);
                     for(int i=-60;i<=60;i+=2){

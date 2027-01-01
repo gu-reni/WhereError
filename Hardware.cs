@@ -91,6 +91,7 @@ internal static class Hardware {
     static long lastExtra;
     internal static volatile TrafficWindow LastTraffic;
     internal static volatile string LastStorage;
+    internal static readonly GraphicsGrowth GraphicsTrend=new GraphicsGrowth();
     internal static bool Extra(Dictionary<string,double> values,out string status,out long observed){
         status=null;observed=0;
         try{
@@ -102,6 +103,7 @@ internal static class Hardware {
             LastTraffic=sample.traffic;LastStorage=sample.driveStatus;
             if(sample.utc==lastExtra)return false;
             observed=lastExtra=sample.utc;
+            GraphicsTrend.Observe(sample.utc,sample.metrics);
             foreach(var p in sample.metrics)values[p.Key]=p.Value;
             return sample.metrics.Any(p=>p.Key.IndexOf("gpu",StringComparison.OrdinalIgnoreCase)>=0 && p.Key.EndsWith(" Load") && p.Value>=50);
         }catch(FileNotFoundException){status="等待内置传感器服务启动";}

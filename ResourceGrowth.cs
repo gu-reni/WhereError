@@ -60,7 +60,9 @@ internal sealed class ResourceGrowth {
                 (state==1?"，已连续两次回落":state==2?"，后续观测中断":"，尚未确认持续回落");
         }
         internal string Describe(){
-            return app+"　"+Summary()+"\r\n"+RunReports.Stamp(new DateTime(from,DateTimeKind.Utc))+" 至 "+
+            double minutes=(at-from)/(double)Minute;
+            string pace=minutes>0?"，每分钟净变化 "+((current-start)/minutes).ToString("+0.0;-0.0;0")+(metric==0?" MiB":""):"";
+            return app+"　"+Summary()+pace+"\r\n"+RunReports.Stamp(new DateTime(from,DateTimeKind.Utc))+" 至 "+
                 RunReports.Stamp(new DateTime(at,DateTimeKind.Utc))+"（同一进程，约每分钟一次）";
         }
     }
@@ -130,7 +132,7 @@ internal sealed class ResourceGrowth {
         return text.ToString();
     }
     static bool Valid(Counter c){return c!=null && c.born>0 && c.privateBytes>=0 && c.handles>=0 && c.threads>0 && !string.IsNullOrEmpty(c.name);}
-    static List<Episode> Read(string root){
+    internal static List<Episode> Read(string root){
         string path=Path.Combine(root,FileName);
         try{
             if(File.Exists(path) && new FileInfo(path).Length<=64*1024){

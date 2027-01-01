@@ -23,9 +23,8 @@ internal sealed partial class Dashboard : Form {
     static string CurrentPath{get{return Path.Combine(Recorder.DefaultRoot,RunReports.CurrentName);}}
     string[] reportPaths=new string[0];
     DateTime nextCatalog;
-    readonly NotifyIcon tray=new NotifyIcon();
     readonly Timer refresh=new Timer();
-    bool busy,running,installed,exit;
+    bool busy,running,installed;
     SensorList readings;
     string latestFile;
     long latestLength;
@@ -33,21 +32,10 @@ internal sealed partial class Dashboard : Form {
     bool startHidden,surfaceReady;
     internal Dashboard(bool enableFirstRun=true,bool trayOnly=false){
         startHidden=trayOnly;
-        using(var stream=typeof(Dashboard).Assembly.GetManifestResourceStream("mark.ico"))
-            trayMark=new Icon(stream,SystemInformation.SmallIconSize);
         if(!trayOnly)EnsureSurface();
-        var menu=new ContextMenuStrip();menu.Items.Add("打开 WhereError",null,(o,e)=>Reveal());
-        menu.Items.Add(RecentReview.Title,null,(o,e)=>ReviewRecent());
-        menu.Items.Add("查看自动卡顿记录",null,(o,e)=>{Reveal();Navigate(3);});
-        menu.Items.Add("移除后台服务…",null,(o,e)=>{
-            if(App.Exists() && MessageBox.Show("停止记录并移除开机自启和开始菜单快捷方式？历史数据将保留。","WhereError",MessageBoxButtons.YesNo)==DialogResult.Yes){EnsureSurface();Change("remove");}
-        });
-        menu.Items.Add("退出界面",null,(o,e)=>{exit=true;Close();});
-        tray.Icon=trayMark;tray.Text="WhereError";tray.ContextMenuStrip=menu;tray.Visible=true;tray.DoubleClick+=(o,e)=>Reveal();
-        FormClosing+=(o,e)=>{if(!exit && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();}};
         refresh.Interval=4000;refresh.Tick+=(o,e)=>UpdateView();VisibleChanged+=(o,e)=>{refresh.Enabled=Visible;if(Visible)UpdateView();};
         Shown+=(o,e)=>{if(enableFirstRun && (!installed || !App.HasSensors()))BeginInvoke(new Action(()=>Change("install")));};
-        FormClosed+=(o,e)=>{refresh.Dispose();tray.Dispose();trayMark.Dispose();};
+        FormClosed+=(o,e)=>{refresh.Dispose();};
     }
     void EnsureSurface(){
         if(surfaceReady)return;
@@ -58,7 +46,14 @@ internal sealed partial class Dashboard : Form {
         if(value)EnsureSurface();
         base.SetVisibleCore(value);
     }
-    protected override void WndProc(ref Message m){if(m.Msg==App.ShowWindowMessage && App.ShowWindowMessage!=0){Reveal();return;}base.WndProc(ref m);}
+    protected override void WndProc(ref Message m){if(m.Msg==TrayHost.PanelMessage && m.Msg!=0){int route=m.WParam.ToInt32();BeginInvoke(new Action(()=>Route(route)));return;}base.WndProc(ref m);}
+    internal void Route(int page){
+        if(!Enabled || IsDisposed)return;
+        Reveal();
+        if(page==1)ReviewRecent();
+        if(page==2)Navigate(3);
+        if(page==3)OpenInsights();
+    }
     void Reveal(){Show();WindowState=FormWindowState.Normal;Activate();UpdateView();}
     void Change(string setting){
         if(busy)return;

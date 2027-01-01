@@ -30,7 +30,14 @@ internal sealed class SensorService : ServiceBase {
         stop.Reset();worker=new Thread(Publish){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Hardware sensors"};worker.Start();
         storage=new Thread(delegate(){
             do{
-                try{driveStatus=Health.DriveChecks();}
+                try{
+                    if(driveStatus!=null && lastTraffic!=null && AutoMonitor.Active(lastTraffic.scene,DateTime.UtcNow.Ticks)){
+                        // Move nonessential storage queries out of short game bursts, with a hard deadline.
+                        for(int n=0;n<5 && AutoMonitor.Active(lastTraffic.scene,DateTime.UtcNow.Ticks);n++)
+                            if(stop.WaitOne(60000))return;
+                    }
+                    driveStatus=Health.DriveChecks();
+                }
                 catch(Exception error){Trace.WriteLine(error.Message);}
             }while(!stop.WaitOne(900000));
         }){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Storage health"};
@@ -151,7 +158,7 @@ internal sealed class SensorService : ServiceBase {
                             bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
                             var scene=sample.traffic==null?null:sample.traffic.scene;
                             bool tracing=AutoMonitor.Active(scene,sample.utc) && scene.automatic==Reproduction.Mode;
-                            if(deep || tracing || AutoMonitor.Active(scene,sample.utc))Hardware.Interrupts(sample.metrics);
+                            if(deep || AutoMonitor.Active(scene,sample.utc))Hardware.Interrupts(sample.metrics);
                             else Hardware.ResetInterrupts();
                             Write(view,sample);
                             int interval=deep || tracing?2000:!AutoMonitor.Active(scene,sample.utc)?5000:scene.automatic==AutoMonitor.Burst?2000:3000;
@@ -166,7 +173,7 @@ internal sealed class SensorService : ServiceBase {
         }catch(Exception){Environment.Exit(1);}
     }
     internal static void Write(MemoryMappedViewAccessor view,Sample sample){
-        byte[] bytes=Recorder.Packet(sample,false);
+        byte[] bytes=SensorWire.Pack(sample);
         if(bytes.Length>Capacity-4)throw new IOException("硬件样本超过容量");
         view.Write(0,0);view.WriteArray(4,bytes,0,bytes.Length);Thread.MemoryBarrier();view.Write(0,bytes.Length);
     }
@@ -174,13 +181,29 @@ internal sealed class SensorService : ServiceBase {
     internal sealed class Reader {
         string checksum;
         Sample previous;
-        internal Sample Decode(byte[] packet){
-            if(packet.Length<46 || packet[44]!=32)return null;
+        byte[] buffer;
+        internal Sample Read(MemoryMappedViewAccessor view,int count){
+            if(buffer==null || buffer.Length<count || buffer.Length>65536)buffer=new byte[count];
+            view.ReadArray(4,buffer,0,count);
+            if(view.ReadInt32(0)!=count)return null;
+            var value=Decode(buffer,count);
+            if(buffer.Length>65536)buffer=null;
+            return value;
+        }
+        internal Sample Decode(byte[] packet){return Decode(packet,packet.Length);}
+        Sample Decode(byte[] packet,int count){
+            if(count<46)return null;
+            if(SensorWire.Binary(packet)){
+                var value=SensorWire.Unpack(packet,count,ref checksum,previous);
+                if(value!=null)previous=value;
+                return value;
+            }
+            if(packet[44]!=32)return null;
             string key=Recorder.Utf8.GetString(packet,0,44);
             using(var sha=System.Security.Cryptography.SHA256.Create())
-                if(Convert.ToBase64String(sha.ComputeHash(packet,45,packet.Length-45))!=key)return null;
+                if(Convert.ToBase64String(sha.ComputeHash(packet,45,count-45))!=key)return null;
             if(key==checksum)return previous;
-            var next=Recorder.ParseSample(Recorder.Utf8.GetString(packet,45,packet.Length-45));
+            var next=Recorder.ParseSample(Recorder.Utf8.GetString(packet,45,count-45));
             if(next!=null){previous=next;checksum=key;}
             return next;
         }
@@ -193,8 +216,7 @@ internal sealed class SensorService : ServiceBase {
     internal static Sample Read(MemoryMappedViewAccessor view,Reader reader=null){
             int count=view.ReadInt32(0);
             if(count<=0 || count>Capacity-4)return null;
-            var bytes=new byte[count];view.ReadArray(4,bytes,0,count);
-            return (reader??new Reader()).Decode(bytes);
+            return (reader??new Reader()).Read(view,count);
     }
 }
 

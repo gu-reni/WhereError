@@ -69,7 +69,7 @@ internal sealed partial class Dashboard {
     Label emptySensors;
     Label historyEmpty;
     Action<bool> switchPage;
-    Icon trayMark;
+
 
     static Label Heading(string value,float points,Color color){
         return new Label{Text=value,AutoSize=true,ForeColor=color,Font=new Font("Microsoft YaHei UI",points,FontStyle.Bold),Margin=Padding.Empty,Anchor=AnchorStyles.Left};

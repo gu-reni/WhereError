@@ -28,7 +28,7 @@ internal sealed partial class Dashboard {
         Controls.Add(stage);Controls.Add(header);Controls.Add(rail);
         rail.Controls.Add(new BrandMark{Bounds=new Rectangle(22,22,30,30)});
         rail.Controls.Add(RailText("WhereError",61,17,16.5f,true,true));
-        rail.Controls.Add(RailText("Desktop Telemetry",62,39,11,false,true));
+        rail.Controls.Add(RailText("Windows 诊断助手",62,39,11,false,true));
         rail.Controls.Add(RailText("监控",22,78,11));
         rail.Controls.Add(RailText("诊断与归档",22,241,11));
         var icons=new[]{UiIcon.Home,UiIcon.Health,UiIcon.Sensors,UiIcon.Stutter,UiIcon.Games,UiIcon.History};
@@ -42,6 +42,8 @@ internal sealed partial class Dashboard {
             };
             navigation[i]=item;rail.Controls.Add(item);
         }
+        var calendar=new NavButton{Text="稳定性日历",Glyph=UiIcon.History,Name="openInsights",Bounds=new Rectangle(0,385,204,37)};
+        calendar.Click+=(o,e)=>OpenInsights();rail.Controls.Add(calendar);
         var foot=new Panel{Height=170,Dock=DockStyle.Bottom};
         rail.Controls.Add(foot);
         foot.Controls.Add(new Panel{Height=1,Dock=DockStyle.Top,Name="divider"});
