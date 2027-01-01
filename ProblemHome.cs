@@ -52,16 +52,19 @@ internal sealed partial class Dashboard {
         homeLoading=true;homeDue=DateTime.UtcNow.AddMinutes(1);
         int category=homeScope.SelectedIndex;
         try{
+            string[] trends=null,storage=null;
             var cards=await Task.Run(()=>{
                 var data=new RecentProblems(Tracking.Folder);
                 data.Load(Recorder.DefaultRoot,64,false);
                 data.HealthEvents(DateTime.UtcNow);
                 new DesktopHistory(Recorder.DefaultRoot,Recorder.Boot()).Include(data);
+                trends=RiskReview.Trends(data.facts.Where(f=>data.Choice(f)!="hide"),DateTime.UtcNow);
+                storage=RiskReview.Storage(Recorder.DefaultRoot);
                 return ProblemCard.Build(data,Tracking.Folder,category);
             });
             if(!IsDisposed && Visible && homeScope.SelectedIndex==category){
                 historyEmpty.Text="当前范围暂无问题，查看全部历史可核对原始报告。";
-                BindHome(cards);
+                trendLines=trends;riskLines=storage;RiskCaption();BindHome(cards);
             }else homeDue=DateTime.MinValue;
         }catch(Exception){if(!IsDisposed){historyEmpty.Text="暂时无法读取问题，请打开最近问题重试。";BindHome(new ProblemCard[0]);}}
         finally{

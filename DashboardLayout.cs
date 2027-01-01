@@ -60,14 +60,14 @@ internal sealed partial class Dashboard {
             window.Controls.Add(list);window.Controls.Add(bar);preview();window.ShowDialog(owner);
         }
     }
-    readonly OverviewBanner healthSummary=new OverviewBanner{Health=true},latestIncident=new OverviewBanner();
-    readonly OverviewMetric cpuCard=new OverviewMetric("CPU 温度",0),gpuCard=new OverviewMetric("GPU 温度",1),countCard=new OverviewMetric("采样指标",2);
-    readonly Label historyCount=new Label{AutoSize=true,Anchor=AnchorStyles.Left,Font=UiTheme.Type(11.5f),ForeColor=muted};
-    readonly Panel recentList=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
+    OverviewBanner healthSummary,latestIncident;
+    OverviewMetric cpuCard,gpuCard,countCard;
+    Label historyCount;
+    Panel recentList;
     readonly IncidentButton[] rows=new IncidentButton[8];
     string latestIncidentPath;
-    readonly Label emptySensors=new Label();
-    readonly Label historyEmpty=new Label{Text="还没有已记录的异常。",TextAlign=ContentAlignment.MiddleCenter,Dock=DockStyle.Fill};
+    Label emptySensors;
+    Label historyEmpty;
     Action<bool> switchPage;
     Icon trayMark;
 
@@ -129,7 +129,7 @@ internal sealed partial class Dashboard {
         };
         Load+=(o,e)=>scaleHome();DpiChanged+=(o,e)=>BeginInvoke(scaleHome);
 
-        var bar=Grid(6);bar.AutoSize=false;bar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        var bar=Grid(7);bar.AutoSize=false;bar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         homeScope=Choice(ProblemCard.Categories);
@@ -146,7 +146,14 @@ internal sealed partial class Dashboard {
         bar.Controls.Add(open,2,0);bar.Controls.Add(problems,3,0);
         archive.Click+=(o,e)=>Navigate(5);bar.Controls.Add(archive,4,0);bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var monitor=Command("后台占用",()=>{using(var view=MonitorWindow()){FadeIn(view);view.ShowDialog(this);}});
-        monitor.Name="openSelfMonitor";bar.Controls.Add(monitor,5,0);body.Controls.Add(bar,0,3);
+        monitor.Name="openSelfMonitor";bar.Controls.Add(monitor,5,0);bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        riskButton=Command("风险趋势",()=>{
+            using(var dialog=RiskWindow(Tracking.Folder,trendLines,riskLines)){
+                if(dialog.ShowDialog(this)==DialogResult.OK)OpenHomeProblem(null);
+                RiskCaption();
+            }
+        });
+        riskButton.Name="openRisk";bar.Controls.Add(riskButton,6,0);body.Controls.Add(bar,0,3);
         var history=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(5),Margin=Padding.Empty};
         for(int i=rows.Length-1;i>=0;i--){
             var row=new IncidentButton{Dock=DockStyle.Top,Height=46,Visible=false,TabIndex=i};
@@ -174,6 +181,27 @@ internal sealed partial class Dashboard {
         quick.Controls.Add(foot);body.Controls.Add(quick,0,5);
     }
     void BuildSurface(){
+        status=new Label();detail=new Label();sensors=new Label();
+        action=new FlatActionButton();startup=new FlatActionButton();report=new FlatActionButton();
+        incidents=new ComboBox();
+        category=new ComboBox();
+        sensorSearch=new TextBox();
+        matchCount=new Label();
+        currentReport=new FlatActionButton();networkReport=new FlatActionButton();
+        readings=new SensorList();
+        healthSummary=new OverviewBanner{Health=true};latestIncident=new OverviewBanner();
+        cpuCard=new OverviewMetric("CPU 温度",0);gpuCard=new OverviewMetric("GPU 温度",1);countCard=new OverviewMetric("采样指标",2);
+        historyCount=new Label{AutoSize=true,Anchor=AnchorStyles.Left,Font=UiTheme.Type(11.5f),ForeColor=muted};
+        recentList=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
+        emptySensors=new Label();
+        historyEmpty=new Label{Text="还没有已记录的异常。",TextAlign=ContentAlignment.MiddleCenter,Dock=DockStyle.Fill};
+        rail=new Panel{Dock=DockStyle.Left,Width=204};
+        header=new Panel{Dock=DockStyle.Top,Height=58};
+        stage=new Panel{Dock=DockStyle.Fill};
+        stageTitle=new Label();stageSub=new Label();sampleState=new Label();
+        serviceDot=new PillLabel{AutoSize=false};
+        serviceCard=new RoundedPanel();
+        mode=new FlatActionButton();
         SuspendLayout();
         Text="WhereError";AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
         Font=UiTheme.Type(13);ForeColor=charcoal;BackColor=paper;

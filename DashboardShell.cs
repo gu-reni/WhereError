@@ -4,14 +4,14 @@ using System.Windows.Forms;
 
 internal sealed partial class Dashboard {
     internal UiTheme Theme=UiTheme.LightMode;
-    readonly Panel rail=new Panel{Dock=DockStyle.Left,Width=204};
-    readonly Panel header=new Panel{Dock=DockStyle.Top,Height=58};
-    readonly Panel stage=new Panel{Dock=DockStyle.Fill};
-    readonly Label stageTitle=new Label(),stageSub=new Label(),sampleState=new Label();
-    readonly PillLabel serviceDot=new PillLabel{AutoSize=false};
-    readonly RoundedPanel serviceCard=new RoundedPanel();
+    Panel rail;
+    Panel header;
+    Panel stage;
+    Label stageTitle,stageSub,sampleState;
+    PillLabel serviceDot;
+    RoundedPanel serviceCard;
     readonly NavButton[] navigation=new NavButton[6];
-    readonly FlatActionButton mode=new FlatActionButton();
+    FlatActionButton mode;
     readonly string[] titles={"运行概览","健康检查","传感器","卡顿诊断","游戏与修复追踪","历史报告"};
     readonly string[] summaries={"","检查后台采样状态、内存趋势、存储健康及设备异常",
         "按分类与中英文关键字检索实时读数，双击可查看说明","打开卡顿记录，查看原因分析、现场证据和故障曲线",

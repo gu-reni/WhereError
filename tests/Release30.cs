@@ -36,6 +36,23 @@ internal sealed partial class Dashboard {
             var index=new RecentProblems(root);index.Load(root,64,false);
             var f=index.Groups(false).First()[0];
             using(var page=new Dashboard(false,true)){
+                if(Path.GetFileName(output)=="v3.2"){
+                    var recap=new Recap(f);
+                    for(int i=-60;i<=60;i+=2){
+                        double peak=Math.Exp(-Math.Pow(i/13.0,2));
+                        recap.points.Add(new Sample{utc=f.occurred+i*TimeSpan.TicksPerSecond,metrics=new Dictionary<string,double>{
+                            {Recap.Cpu,24+Math.Sin(i*.64)*8+Math.Cos(i)*3+59*peak},{Recap.Memory,54+Math.Sin(i*.13)*5+37*peak},
+                            {Recap.Dpc,.35+peak},{Recap.Isr,.1+peak*.28}}});
+                    }
+                    recap.notes.Add("11:51:56   Display / 4101\r\n显示驱动超时后恢复。对照版本变更并在相同负载下复测。");
+                    var summary=page.RecapWindow(root,f,false,recap);summary.Owner=page;
+                    ExampleShot(summary,output,"recap",()=>summary.Controls.Find("exportRecap",true).Single().Enabled);
+                    page.Theme=UiTheme.DarkMode;
+                    var risk=page.RiskWindow(root,new[]{"关注　DeskEdit.exe · 软件闪退　前 3 天 1 次 → 近 3 天 5 次。先核对近期变更。","关注　Canvas.exe · 软件无响应　前 3 天 0 次 → 近 3 天 3 次。核对等待链。"},
+                        new[]{"关注　存储请求重试 · 7 天 5 次，近 24 小时 3 次。请备份并核对磁盘和连接。","系统盘　可用 75.2 GiB","存储状态　磁盘 0 · Windows 报告健康","介质计数　磁盘 0 · 报告磨损 12%，累计不可纠正读取 0","数据不足　当前硬件未提供 SMART 预测接口。"});
+                    risk.Owner=page;ExampleShot(risk,output,"risk",()=>true);
+                    return;
+                }
                 if(Path.GetFileName(output)=="v3.1"){
                     var at=new DateTime(f.occurred,DateTimeKind.Utc);
                     index.facts.Add(IncidentScene.Event(new Fact{provider="Display",id=4101,record=74,time=at.AddSeconds(-4)},at,false));

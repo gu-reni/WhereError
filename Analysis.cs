@@ -234,11 +234,17 @@ internal static class Analysis {
                 if(samples.Count>0 && newest-samples.Min(s=>s.utc)>=5*TimeSpan.TicksPerMinute)break;
             }
         }
+        var driverNotes=new List<string>();
         var history=recordedHistory??(starts.Count==0?new List<Fact>():Events(prior,boot.AddSeconds(-3),"Provider[@Name='Microsoft-Windows-WHEA-Logger'] or (Provider[@Name='Display'] and EventID=4101)",100));
         if(recordedHistory==null && starts.Count>0){
             string reason;var end=ResolveTime(recovery,samples,boot,prior,out reason);
             if(end.HasValue)try{
                 DateTime from=end.Value.AddMinutes(-5);if(from<prior)from=prior;
+                try{
+                    var related=Events(from,end.Value,SystemReview.Drivers+" or "+FaultContext.PowerFilter,64);
+                    related.AddRange(Events(from,end.Value,"Provider[@Name='Windows Error Reporting'] and EventID=1001",64,"Application"));
+                    driverNotes.AddRange(SystemReview.Nearby(end.Value,related));
+                }catch(Exception){driverNotes.Add("驱动与电源事件读取不完整。");}
                 history.AddRange(Events(from,end.Value,FaultContext.StorageFilter+" or (Provider[@Name='Microsoft-Windows-Resource-Exhaustion-Detector'] and EventID=2004)",100));
                 history.AddRange(Events(from,end.Value,"Provider[@Name='Application Hang'] and EventID=1002",30,"Application"));
             }catch(EventLogException){}catch(UnauthorizedAccessException){}
@@ -260,6 +266,8 @@ internal static class Analysis {
             if(end.HasValue)try{body.Append(FaultContext.Baseline(Tracking.Rounds(root),history,prior,end.Value));}
             catch(IOException){body.AppendLine("历史窗口读取失败。");}catch(UnauthorizedAccessException){body.AppendLine("历史窗口不可读。");}
         }
+        foreach(var e in recovery.Where(x=>x.id==41))body.AppendLine().AppendLine(SystemReview.Describe(e));
+        if(driverNotes.Count>0)body.AppendLine().AppendLine("估计中断前 90 秒 · 仅作关联").AppendLine(string.Join("\r\n",driverNotes));
         body.AppendLine().AppendLine(CompareReboots(reports,path,body.ToString()));
         if(dir!=null){
             string checkpoint=Path.Combine(dir,RunReports.Checkpoint);

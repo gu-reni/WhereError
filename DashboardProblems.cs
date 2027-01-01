@@ -131,6 +131,11 @@ internal sealed partial class Dashboard {
             if(f!=null)using(var dialog=PatternsWindow(root,folder,data,f,true))dialog.ShowDialog(window);
         });
         conflicts.Name="openConflicts";conflicts.Enabled=false;
+        var recap=Command("故障复盘",()=>{
+            var f=evidence.SelectedItem as ProblemFact;
+            if(f!=null)using(var dialog=RecapWindow(root,f,system))dialog.ShowDialog(window);
+        });
+        recap.Name="openRecap";
         var guide=Command("解决向导",()=>{
             var f=evidence.SelectedItem as ProblemFact;
             if(f!=null)using(var dialog=GuideWindow(root,folder,data,f,system)){FadeIn(dialog);dialog.ShowDialog(window);}
@@ -143,7 +148,7 @@ internal sealed partial class Dashboard {
         var tools=new FlowLayoutPanel{Dock=DockStyle.Right,Width=175,AutoScroll=true,WrapContents=false,FlowDirection=FlowDirection.TopDown,Padding=new Padding(13,0,0,0)};
         ((FlatActionButton)scene).Variant=((FlatActionButton)original).Variant=ActionStyle.Secondary;
         ((FlatActionButton)split).Variant=((FlatActionButton)hide).Variant=ActionStyle.Ghost;
-        foreach(Button b in new[]{guide,patterns,conflicts,follow}){
+        foreach(Button b in new[]{guide,recap,patterns,conflicts,follow}){
             b.AutoSize=false;b.Size=new Size(152,35);b.Margin=new Padding(0,0,0,7);tools.Controls.Add(b);
         }
         foreach(var choice in new[]{filter,evidence}){choice.FlatStyle=FlatStyle.Flat;choice.BackColor=Theme.SurfaceSub;choice.ForeColor=Theme.TextPrimary;}
@@ -155,7 +160,7 @@ internal sealed partial class Dashboard {
         evidence.SelectedIndexChanged+=(s,e)=>{
             var f=evidence.SelectedItem as ProblemFact;
             bool selected=f!=null && filter.SelectedIndex!=4;
-            follow.Enabled=guide.Enabled=selected;
+            recap.Enabled=follow.Enabled=guide.Enabled=selected;
             patterns.Enabled=conflicts.Enabled=selected && (f.kind=="软件闪退" || f.kind=="软件无响应" || f.kind=="游戏卡顿");
             if(f==null)return;
             split.Text=data.Choice(f)=="split"?"撤销拆分":"拆分本次";

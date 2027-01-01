@@ -27,7 +27,7 @@ internal sealed class SensorService : ServiceBase {
 
     internal SensorService(){ServiceName=NameOnSystem;AutoLog=false;CanShutdown=true;}
     protected override void OnStart(string[] args){
-        stop.Reset();worker=new Thread(Publish){IsBackground=true,Name="Hardware sensors"};worker.Start();
+        stop.Reset();worker=new Thread(Publish){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Hardware sensors"};worker.Start();
         storage=new Thread(delegate(){
             do{
                 try{driveStatus=Health.DriveChecks();}
@@ -35,7 +35,7 @@ internal sealed class SensorService : ServiceBase {
             }while(!stop.WaitOne(900000));
         }){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Storage health"};
         storage.Start();
-        rates=new Thread(MeasureTraffic){IsBackground=true,Name="Network process rates"};rates.Start();
+        rates=new Thread(MeasureTraffic){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Network process rates"};rates.Start();
     }
     protected override void OnStop(){stop.Set();if(worker!=null)worker.Join(7000);if(rates!=null)rates.Join(5000);}
     protected override void OnShutdown(){OnStop();}
@@ -105,6 +105,7 @@ internal sealed class SensorService : ServiceBase {
         }
         finally{computer.Close();}
     }
+    [ThreadStatic] static Dictionary<ISensor,string> sensorKeys;
     static void ReadHardware(IHardware hardware,Dictionary<string,double> metrics){
         hardware.Update();
         foreach(var sensor in hardware.Sensors){
@@ -114,13 +115,18 @@ internal sealed class SensorService : ServiceBase {
             if(sensor.SensorType==SensorType.Temperature && v.Value==0 &&
                 (hardware.HardwareType==HardwareType.Cpu || hardware.HardwareType.ToString().StartsWith("Gpu")) &&
                 sensor.Name.IndexOf("Distance",StringComparison.OrdinalIgnoreCase)<0)continue;
-            string key=hardware.Name+" | "+sensor.Identifier+" | "+sensor.Name+" "+sensor.SensorType;
+            string key;
+            if(sensorKeys==null)sensorKeys=new Dictionary<ISensor,string>();
+            if(!sensorKeys.TryGetValue(sensor,out key)){
+                if(sensorKeys.Count>=512)sensorKeys.Clear();
+                sensorKeys[sensor]=key=hardware.Name+" | "+sensor.Identifier+" | "+sensor.Name+" "+sensor.SensorType;
+            }
             metrics[key]=Math.Round((double)v.Value,3);
         }
         foreach(var sub in hardware.SubHardware)ReadHardware(sub,metrics);
     }
     internal static Sample Capture(Computer computer){
-        var metrics=new Dictionary<string,double>();var errors=new List<string>();
+        var metrics=new Dictionary<string,double>(sensorKeys==null?160:sensorKeys.Count);var errors=new List<string>();
         foreach(var hardware in computer.Hardware){
             try{ReadHardware(hardware,metrics);}catch(Exception e){errors.Add(hardware.Name+" · "+e.Message);}
         }
@@ -136,7 +142,7 @@ internal sealed class SensorService : ServiceBase {
                 while(!stop.WaitOne(0)){
                     Computer computer=null;
                     try{
-                        computer=Open();
+                        computer=Open();sensorKeys=null;
                         do{
                             var sample=Capture(computer);sample.traffic=lastTraffic;sample.driveStatus=driveStatus;
                             foreach(var pair in sample.metrics)if(pair.Key.EndsWith(" | CPU Total Load",StringComparison.OrdinalIgnoreCase)){
@@ -145,7 +151,7 @@ internal sealed class SensorService : ServiceBase {
                             bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
                             var scene=sample.traffic==null?null:sample.traffic.scene;
                             bool tracing=AutoMonitor.Active(scene,sample.utc) && scene.automatic==Reproduction.Mode;
-                            if(deep || tracing)Hardware.Interrupts(sample.metrics);
+                            if(deep || tracing || AutoMonitor.Active(scene,sample.utc))Hardware.Interrupts(sample.metrics);
                             else Hardware.ResetInterrupts();
                             Write(view,sample);
                             int interval=deep || tracing?2000:!AutoMonitor.Active(scene,sample.utc)?5000:scene.automatic==AutoMonitor.Burst?2000:3000;
@@ -160,7 +166,7 @@ internal sealed class SensorService : ServiceBase {
         }catch(Exception){Environment.Exit(1);}
     }
     internal static void Write(MemoryMappedViewAccessor view,Sample sample){
-        byte[] bytes=Recorder.Utf8.GetBytes(Recorder.Encode(sample));
+        byte[] bytes=Recorder.Packet(sample,false);
         if(bytes.Length>Capacity-4)throw new IOException("硬件样本超过容量");
         view.Write(0,0);view.WriteArray(4,bytes,0,bytes.Length);Thread.MemoryBarrier();view.Write(0,bytes.Length);
     }

@@ -77,13 +77,14 @@ internal sealed class ReportReader : UserControl {
                         int length=line.IndexOf('　');
                         text.Select(pos,length>1 && length<24?length:Math.Min(100,line.Length));
                         text.SelectionFont=headingFont;
-                        text.SelectionColor=starts.Count==1?theme.AccentTeal:theme.TextPrimary;
+                        text.SelectionColor=line.StartsWith("关注　") || line.StartsWith("异常　")?theme.Warn:
+                            starts.Count==1?theme.AccentTeal:theme.TextPrimary;
                     }
                 }
                 pos+=line.Length+1;
             }
             summary.Text=limited?"阅读预览仅显示前 128K 字符，完整内容请查看原文。":
-                "本地记录    /    "+lines.Length+" 行"+(starts.Count>1?"    ·    选择段落快速定位":"");
+                "本地记录    /    "+lines.Length+" 行"+(starts.Count>1 && Width>=UiTheme.Px(this,590)?"    ·    选择段落快速定位":"");
             if(starts.Count>0)outline.SelectedIndex=0;
             text.Select(Math.Min(first,text.TextLength),0);text.ScrollToCaret();
             LayoutRail();

@@ -1068,8 +1068,10 @@ internal sealed partial class Dashboard {
             File.WriteAllText(marker,"21");
             if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 21");
             File.WriteAllText(marker,"22");
-            if(!App.SetupCurrent(marker))throw new Exception("v3.1 reinstall loop");
-            Console.WriteLine("PASS v3.1 release marker distinguishes v3.0");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 22");
+            File.WriteAllText(marker,"23");
+            if(!App.SetupCurrent(marker))throw new Exception("v3.2 reinstall loop");
+            Console.WriteLine("PASS v3.2 release marker distinguishes v3.1");
             long end=DateTime.UtcNow.Ticks;
             var file=Path.Combine(root,"01.log");
             Func<int,int,string> line=(seconds,temp)=>Recorder.Encode(new Sample{utc=end-seconds*TimeSpan.TicksPerSecond,
@@ -1109,6 +1111,9 @@ internal sealed partial class Dashboard {
         }
         var original=Size;
         Size=MinimumSize;
+        var riskAction=Controls.Find("openRisk",true).Single();
+        riskAction.Text="风险趋势 · 99";Application.DoEvents();
+        if(riskAction.Right>riskAction.Parent.ClientSize.Width || riskAction.Left<homeScope.Right)throw new Exception("home risk action clipped");
         var importButton=Controls.Find("importIssue",true).Single();
         if(!importButton.Visible || importButton.Right>importButton.Parent.ClientSize.Width ||
             importButton.Bottom>importButton.Parent.ClientSize.Height || importButton.Left<homeScope.Right)

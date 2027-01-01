@@ -19,9 +19,14 @@ internal sealed class Health {
         string path=Path.Combine(dir,file);
         return File.Exists(path)?RunReports.Read(path):"";
     }
+    internal static bool InventoryDue(int overdue,TrafficWindow traffic,long now){
+        var scene=traffic==null?null:traffic.scene;
+        return overdue>=15 || scene==null || !(AutoMonitor.Active(scene,now) ||
+            (scene.to<=now && now-scene.to<45*TimeSpan.TicksPerSecond && scene.mode==Tracking.Deep));
+    }
     internal void Start(){
         new Thread(delegate(){
-            int pass=0;
+            int pass=0,due=0;
             while(!Recorder.Shutdown.WaitOne(pass==0?8000:60000)){
                 try{
                     var rows=ProcessComparison.Snapshot();
@@ -31,7 +36,10 @@ internal sealed class Health {
                     string trends=growth.Update(root,now,rows);
                     try{SoftwareConflicts.Observe(root,now,rows);}
                     catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex.GetType().Name);}
-                    if(pass%15==0)Inspect();
+                    // Defer the WMI inventory during enhanced capture. Keep per-minute counters on schedule.
+                    if(pass>=due && InventoryDue(pass-due,Hardware.LastTraffic,now)){
+                        Inspect();due=pass+15;
+                    }
                     string text="检查于 "+RunReports.Stamp(DateTime.UtcNow)+"\r\n"+trends+"\r\n"+string.Join("\r\n",findings);
                     RunReports.Write(Path.Combine(root,FileName),text);
                 }catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex.Message);}
@@ -45,6 +53,7 @@ internal sealed class Health {
     static void Query(string scope,string sql,Action<ManagementObject> collect){
         using(var search=new ManagementObjectSearcher(scope,sql)){
             search.Options.Timeout=TimeSpan.FromSeconds(12);
+            if(sql.Contains("MSFT_PhysicalDisk"))search.Options.EnsureLocatable=true;
             using(var results=search.Get())foreach(ManagementObject row in results)using(row)collect(row);
         }
     }
@@ -122,8 +131,9 @@ internal sealed class Health {
     }
     void Storage(){
         int found=0;
-        Query(@"root\Microsoft\Windows\Storage","SELECT FriendlyName,HealthStatus FROM MSFT_PhysicalDisk",row=>{
+        Query(@"root\Microsoft\Windows\Storage","SELECT DeviceId,FriendlyName,HealthStatus,ObjectId FROM MSFT_PhysicalDisk",row=>{
             found++;
+            if(found<=12)findings.Add(RiskReview.Reliability(row,"磁盘 "+row["DeviceId"]+" · "+row["FriendlyName"]));
             string code=Convert.ToString(row["HealthStatus"]);
             findings.Add((code=="0"?"存储状态　":code=="1" || code=="2"?"异常　":"数据不足　")+row["FriendlyName"]+" · "+(code=="0"?"Windows 报告健康":code=="1"?"警告":code=="2"?"不健康":"状态未知"));
         });
@@ -163,6 +173,12 @@ internal sealed class Health {
                 total++;findings.Add("关注　近 24 小时 "+group.Count()+" 次，最近 "+Describe(group.First()));
             }
             if(total==0)findings.Add("系统事件　近 24 小时未发现匹配的异常事件");
+        });
+        Probe("存储事件",()=>{
+            var now=DateTime.UtcNow;
+            var events=Analysis.Events(now.AddDays(-7),now,FaultContext.StorageFilter,129);
+            findings.AddRange(RiskReview.DiskEvents(events.Take(128),now));
+            if(events.Count>128)findings.Add("数据不足　存储统计仅包含最近 128 条。");
         });
         Probe("驱动版本",Drivers);
         findings.Add("设备与事件检查时间　"+RunReports.Stamp(DateTime.UtcNow));

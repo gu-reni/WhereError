@@ -10,15 +10,15 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed partial class Dashboard : Form {
-    readonly Label status=new Label(), detail=new Label(), sensors=new Label();
-    readonly FlatActionButton action=new FlatActionButton(), startup=new FlatActionButton(), report=new FlatActionButton();
-    readonly ComboBox incidents=new ComboBox();
-    readonly ComboBox category=new ComboBox();
+    Label status,detail,sensors;
+    FlatActionButton action,startup,report;
+    ComboBox incidents;
+    ComboBox category;
     string sensorScope="全部分类";
-    readonly TextBox sensorSearch=new TextBox();
-    readonly Label matchCount=new Label();
+    TextBox sensorSearch;
+    Label matchCount;
     Dictionary<string,double> sensorValues=new Dictionary<string,double>();
-    readonly FlatActionButton currentReport=new FlatActionButton(),networkReport=new FlatActionButton();
+    FlatActionButton currentReport,networkReport;
     static string NetworkPath{get{return Path.Combine(Recorder.DefaultRoot,NetworkMonitor.ReportName);}}
     static string CurrentPath{get{return Path.Combine(Recorder.DefaultRoot,RunReports.CurrentName);}}
     string[] reportPaths=new string[0];
@@ -26,7 +26,7 @@ internal sealed partial class Dashboard : Form {
     readonly NotifyIcon tray=new NotifyIcon();
     readonly Timer refresh=new Timer();
     bool busy,running,installed,exit;
-    readonly SensorList readings=new SensorList();
+    SensorList readings;
     string latestFile;
     long latestLength;
     DateTime lastReading;

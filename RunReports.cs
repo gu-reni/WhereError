@@ -94,7 +94,7 @@ internal sealed class RunReports {
     internal void Start(){
         Initialize();
         network.Start();
-        worker=new Thread(Loop){IsBackground=true,Name="Application reports"};worker.Start();
+        worker=new Thread(Loop){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Application reports"};worker.Start();
     }
     internal void Observe(Sample sample){
         Interlocked.Exchange(ref latest,sample);

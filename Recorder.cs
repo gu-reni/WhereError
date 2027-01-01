@@ -32,6 +32,19 @@ internal static class Recorder {
     [System.Runtime.InteropServices.DllImport("ntdll")]
     static extern int NtQuerySystemInformation(int kind,[System.Runtime.InteropServices.Out] long[] buffer,int size,out int returned);
     internal static readonly ManualResetEvent Shutdown=new ManualResetEvent(false);
+    // Produce the wire format in a single buffer. No duplicate UTF-8 conversion or full line concatenation.
+    internal static byte[] Packet(Sample s,bool newline){
+        string json=new JavaScriptSerializer().Serialize(s);
+        int count=Utf8.GetByteCount(json);
+        var bytes=new byte[45+count+(newline?1:0)];
+        Utf8.GetBytes(json,0,json.Length,bytes,45);
+        using(var sha=SHA256.Create()){
+            string key=Convert.ToBase64String(sha.ComputeHash(bytes,45,count));
+            Utf8.GetBytes(key,0,44,bytes,0);
+        }
+        bytes[44]=32;if(newline)bytes[bytes.Length-1]=10;
+        return bytes;
+    }
     internal static string Encode(Sample s){
         string json=new JavaScriptSerializer().Serialize(s);
         using(var sha=SHA256.Create())return Convert.ToBase64String(sha.ComputeHash(Utf8.GetBytes(json)))+" "+json;
@@ -62,7 +75,7 @@ internal static class Recorder {
                         file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read);
                         foreach(var old in Directory.GetFiles(dir,"*.log").OrderByDescending(x=>x).Skip(8))File.Delete(old);
                     }
-                    var bytes=Utf8.GetBytes(Encode(s)+"\n");file.Write(bytes,0,bytes.Length);if(!clock.IsRunning)clock.Start();
+                    var bytes=Packet(s,true);file.Write(bytes,0,bytes.Length);if(!clock.IsRunning)clock.Start();
                 }
                 if(file!=null && clock.ElapsedMilliseconds>=3000){
                     file.Flush(true);clock.Reset();
@@ -108,7 +121,7 @@ internal static class Recorder {
                 Analysis.Schedule(root,boot);
                 new Health(root).Start();
 
-                var writer=new Thread(()=>WriteQueue(dir,queue)){Name="Journal writer"};writer.Start();
+                var writer=new Thread(()=>WriteQueue(dir,queue)){Priority=ThreadPriority.BelowNormal,Name="Journal writer"};writer.Start();
                 if(Environment.UserInteractive)Console.CancelKeyPress+=(o,e)=>{e.Cancel=true;Shutdown.Set();};
                 try{
                     DateTime fastUntil=DateTime.MinValue;

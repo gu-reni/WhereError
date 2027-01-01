@@ -1,4 +1,4 @@
-"""Hidden Windows OpenGL rendering check. No swap chain, game, injection or installation."""
+﻿"""Hidden Windows OpenGL rendering check. No swap chain, game, injection or installation."""
 import ctypes as c
 from ctypes import wintypes as w
 import math
@@ -115,6 +115,8 @@ try:
                     time.sleep(wait)
             if gl.glGetError():
                 raise RuntimeError("OpenGL rendering error")
+            i99 = math.ceil(.99*len(measurements))-1
+            print("tail submit %.3f wait %.3f ms" % (sorted(submits)[i99], sorted(waits)[i99]))
             blocks.append((timings[idx][-size][0],timings[idx][-1][0],hz,idx,statistics.median(measurements)))
             print(r+1,("light","heavy")[idx],hz,"Hz","submit %.3f wait %.3f" % (statistics.median(submits),statistics.median(waits)),"n",len(measurements),"median %.3f ms p99 %.3f ms above16.7 %d" %
                   (statistics.median(measurements), sorted(measurements)[math.ceil(.99*len(measurements))-1],
