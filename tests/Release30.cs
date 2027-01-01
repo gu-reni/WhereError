@@ -36,6 +36,26 @@ internal sealed partial class Dashboard {
             var index=new RecentProblems(root);index.Load(root,64,false);
             var f=index.Groups(false).First()[0];
             using(var page=new Dashboard(false,true)){
+                if(Path.GetFileName(output)=="v3.1"){
+                    var at=new DateTime(f.occurred,DateTimeKind.Utc);
+                    index.facts.Add(IncidentScene.Event(new Fact{provider="Display",id=4101,record=74,time=at.AddSeconds(-4)},at,false));
+                    foreach(int delta in new[]{-32,-12,16}){
+                        long tick=at.AddSeconds(delta).Ticks;
+                        index.facts.Add(new ProblemFact{app=delta==16?"Canvas.exe":"Windows",key="sample"+delta,incident="sample"+delta,
+                            occurred=tick,found=tick,kind=delta==16?"软件无响应":delta==-32?DesktopPressure.Tight:DesktopPressure.Paging,
+                            source="示例记录",timeBasis="发生时间"});
+                    }
+                    var scene=page.SceneWindow(root,index,f,false);scene.Owner=page;
+                    ExampleShot(scene,output,"timeline",()=>((ListBox)scene.Controls.Find("sceneRows",true).Single()).Items.Count>=2);
+                    var result=new SelfMonitor.Result{stamp="11:52:00",health="示例数据 · 记录和传感器服务均在运行"};
+                    for(int i=0;i<3;i++){
+                        var c=new ProcessComparison.Counter{name="WhereError.exe",born=start.ToFileTimeUtc(),privateBytes=(53-i*8)*1048576,handles=391-i*57,threads=12-i};
+                        result.items[i]=new SelfMonitor.Item(i+1,c,"",at.Ticks,8){cpu=.04+i*.01,write=3+i,from=at.AddMinutes(-1).Ticks,to=at.Ticks};
+                    }
+                    var monitor=page.CreateMonitorWindow(()=>result);monitor.Owner=page;
+                    ExampleShot(monitor,output,"monitor",()=>monitor.Controls.Find("monitorTotal0",true).Single().Text.Contains("135"));
+                    return;
+                }
                 var problems=page.ProblemWindow(root,root,false);
                 problems.Owner=page;
                 ExampleShot(problems,output,"problems",()=>problems.Controls.Find("openGuide",true).Single().Enabled);

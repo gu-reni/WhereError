@@ -149,26 +149,31 @@ internal static class ProcessTraffic {
         internal double median,p50,p99,peak;
     }
     static double Gap(List<long> stamps,int i){return (stamps[i+1]-stamps[i])/10000.0;}
+    // Each frame worker reuses at most 16 KiB. Never sort stale entries from larger windows.
+    [ThreadStatic] static double[] intervals;
     internal static string FrameEvidence(List<long> stamps,bool focused,out long start,out long end,out string reason,out IntervalStats stats){
         stats=new IntervalStats();
         reason=null;start=end=0;
         if(stamps.Count<45)return null;
         for(int i=1;i<stamps.Count;i++)if(stamps[i]<stamps[i-1]){stamps.Sort();break;}
-        var gaps=new double[stamps.Count-1];
-        for(int i=0;i<gaps.Length;i++)gaps[i]=Gap(stamps,i);
-        Array.Sort(gaps);
-        double median=gaps[gaps.Length/2];
-        stats.count=gaps.Length;stats.median=median;stats.peak=gaps[gaps.Length-1];
-        stats.p50=(gaps[(gaps.Length-1)/2]+median)/2;
-        stats.p99=gaps[(99*gaps.Length-1)/100];
+        int count=stamps.Count-1;
+        if(count<=2048 && (intervals==null || intervals.Length<count))
+            intervals=new double[count<=512?512:count<=1024?1024:2048];
+        var gaps=count<=2048?intervals:new double[count];
+        for(int i=0;i<count;i++)gaps[i]=Gap(stamps,i);
+        Array.Sort(gaps,0,count);
+        double median=gaps[count/2];
+        stats.count=count;stats.median=median;stats.peak=gaps[count-1];
+        stats.p50=(gaps[(count-1)/2]+median)/2;
+        stats.p99=gaps[(99*count-1)/100];
         if(median<1 || median>40)return null;
         if(stats.peak<Math.Max(65,median*3))return null;
         int slow=0;bool freeze=false,single=false;
-        for(int i=0;i<gaps.Length;i++){
+        for(int i=0;i<count;i++){
             double ms=Gap(stamps,i);
             if(ms<Math.Max(65,median*3))continue;
             if(ms>=500 || (ms>=150 && ms>=median*5)){
-                bool stable=focused && i>=3 && i+3<gaps.Length;
+                bool stable=focused && i>=3 && i+3<count;
                 for(int n=1;stable && n<=3;n++){
                     double left=Gap(stamps,i-n),right=Gap(stamps,i+n);
                     if(left<=0 || right<=0 || left>median*2 || right>median*2)stable=false;

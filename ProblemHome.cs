@@ -30,7 +30,7 @@ internal sealed class ProblemCard {
                 m.status=="closed"?"用户确认解决":"待复测";
             return new ProblemCard{key=f.key,time=f.At.ToString("yyyy-MM-dd HH:mm:ss"),badge=Categories[Category(f)],
                 title=group.Length+" 次 · "+(status==""?"":status+" · ")+f.kind+" · "+f.app+(f.version==""?"":" v"+f.version),
-                note=(group.Length>1?"近 7 天 "+group.Count(x=>x.occurred>=week)+" 次　":"")+"先试　"+f.Next};
+                note=EvidenceGrade.For(f)+"　"+(group.Length>1?"近 7 天 "+group.Count(x=>x.occurred>=week)+" 次　":"")+"先试　"+f.Next};
         }).ToArray();
     }
 }

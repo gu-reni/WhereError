@@ -168,6 +168,7 @@ internal static class SceneReplay {
             var netView=new IncidentScene(index,anchor);netView.Load(dir,false);
             Check(netView.Rows().Any(f=>f.kind=="网关与公网探测" && f.source.Contains("仅一个应用")),"normal probe replies cannot diagnose a specific remote app");
             File.Delete(Path.Combine(dir,NetworkMonitor.ReportName));
+            Check(EvidenceGrade.For(null)==EvidenceGrade.Missing && EvidenceGrade.Association(7,10,10,3,3)==EvidenceGrade.Strong && EvidenceGrade.Association(6,10,10,3,3)==EvidenceGrade.Possible,"graded claims");
             if(ui){
                 using(var page=new Dashboard(false))
                 using(var dialog=page.SceneWindow(dir,index,anchor,false)){
@@ -177,10 +178,11 @@ internal static class SceneReplay {
                     var detached=(CheckBox)dialog.Controls.Find("showDetached",true).Single();
                     var timeout=Stopwatch.StartNew();
                     while(rows.Items.Count==0 && timeout.ElapsedMilliseconds<5000){Application.DoEvents();System.Threading.Thread.Sleep(10);}
-                    Check(rows.Items.Count==2 && rows.Items[0].ToString().Contains("报告引用"),"shared incident timeline loads");
-                    button.PerformClick();Check(rows.Items.Count==1,"scene detach UI");
+                    Check(!button.Enabled && rows.Items.Count==3 && rows.Items[0].ToString().Contains("报告引用"),"shared incident timeline loads");
+                    Check(Dashboard.RelativeTime(anchor,driver).Contains("提前"),"relative event time");
+                    rows.SelectedIndex=0;button.PerformClick();Check(rows.Items.Count==2,"scene detach UI");
                     detached.Checked=true;button.PerformClick();detached.Checked=false;
-                    Check(rows.Items.Count==2 && !index.Detached(driver,anchor),"scene restore UI");
+                    Check(rows.Items.Count==3 && !index.Detached(driver,anchor),"scene restore UI");
                     dialog.Close();
                 }
             }

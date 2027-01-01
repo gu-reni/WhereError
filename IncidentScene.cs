@@ -71,11 +71,13 @@ internal sealed class IncidentScene {
             .ThenBy(f=>Math.Abs(f.occurred-selected.occurred)).Take(64).OrderBy(f=>f.occurred).ToArray();
         return rows;
     }
-    internal string Label(ProblemFact f){
-        string relation=index.Detached(selected,f)?"已拆开":Referenced(selected,f)?"报告引用":Boundary(f)?"时段边界":
+    internal string Relation(ProblemFact f){
+        return f==selected?"本次问题":index.Detached(selected,f)?"已拆开":Referenced(selected,f)?"报告引用":Boundary(f)?"时段边界":
             !string.IsNullOrEmpty(selected.identity) && selected.identity==f.identity && selected.app=="Windows"?"同一设备实例":
             f.kind=="软件闪退" || f.kind=="软件无响应"?"独立事件":"同期线索";
-        return f.At.ToString("HH:mm:ss.fff")+"    "+relation+"    "+f.kind+"    "+f.app;
+    }
+    internal string Label(ProblemFact f){
+        return f.At.ToString("HH:mm:ss.fff")+"    "+Relation(f)+"    "+f.kind+"    "+f.app;
     }
     void Context(long time,string kind,string text){
         string key=ProblemFact.Hash("context",kind,time.ToString(),text);

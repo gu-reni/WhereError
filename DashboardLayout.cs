@@ -129,7 +129,7 @@ internal sealed partial class Dashboard {
         };
         Load+=(o,e)=>scaleHome();DpiChanged+=(o,e)=>BeginInvoke(scaleHome);
 
-        var bar=Grid(5);bar.AutoSize=false;bar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        var bar=Grid(6);bar.AutoSize=false;bar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         homeScope=Choice(ProblemCard.Categories);
@@ -144,7 +144,9 @@ internal sealed partial class Dashboard {
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var open=Command("打开故障包",()=>ImportPackage(this));open.Name="importIssue";open.Anchor=AnchorStyles.Right;
         bar.Controls.Add(open,2,0);bar.Controls.Add(problems,3,0);
-        archive.Click+=(o,e)=>Navigate(5);bar.Controls.Add(archive,4,0);body.Controls.Add(bar,0,3);
+        archive.Click+=(o,e)=>Navigate(5);bar.Controls.Add(archive,4,0);bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var monitor=Command("后台占用",()=>{using(var view=MonitorWindow()){FadeIn(view);view.ShowDialog(this);}});
+        monitor.Name="openSelfMonitor";bar.Controls.Add(monitor,5,0);body.Controls.Add(bar,0,3);
         var history=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(5),Margin=Padding.Empty};
         for(int i=rows.Length-1;i>=0;i--){
             var row=new IncidentButton{Dock=DockStyle.Top,Height=46,Visible=false,TabIndex=i};

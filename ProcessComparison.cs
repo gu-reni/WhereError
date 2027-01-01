@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 // One bulk counter snapshot at each end of an existing foreground frame probe.
 // Windows x64 SYSTEM_EXTENDED_PROCESS_INFORMATION with extended thread records.
 internal sealed class ProcessComparison {
-    internal sealed class Counter {internal long born,cpu,read,write,privateBytes,hardFaults; internal int handles,threads,session; internal string name;}
+    internal sealed class Counter {internal long born,cpu,read,write,ioWrite,privateBytes,hardFaults; internal int handles,threads,session; internal string name;}
     internal struct Rate {internal double cpu,disk;}
     internal struct ProcessKey : IEquatable<ProcessKey> {
         internal readonly string name;
@@ -24,7 +24,7 @@ internal sealed class ProcessComparison {
         internal Window(int capacity=0){rates=new Dictionary<ProcessKey,Rate>(capacity);}
     }
     [DllImport("ntdll")] static extern int NtQuerySystemInformation(int kind,IntPtr buffer,int length,out int used);
-    static int capacity=1024*1024;
+    static int capacity=1024*1024,processCount=256;
     internal static Dictionary<int,Counter> Snapshot(){
         if(IntPtr.Size!=8)return null;
         int length=capacity;
@@ -38,7 +38,8 @@ internal sealed class ProcessComparison {
                     capacity=length;continue;
                 }
                 if(status!=0 || used>length)return null;
-                var rows=new Dictionary<int,Counter>();
+                // Reuse the previous size hint, never the previous process data.
+                var rows=new Dictionary<int,Counter>(processCount);
                 for(int pos=0;pos<=used-256;){
                     IntPtr p=IntPtr.Add(buffer,pos);int next=Marshal.ReadInt32(p),n=Marshal.ReadInt32(p,4);
                     int size=next==0?used-pos:next;
@@ -49,11 +50,13 @@ internal sealed class ProcessComparison {
                     if(pid>0 && pid<=int.MaxValue && len>0 && len<=1024 && ptr>=buffer.ToInt64()+pos && ptr<=buffer.ToInt64()+pos+size-len){
                         rows[(int)pid]=new Counter{born=Marshal.ReadInt64(p,32),name=Marshal.PtrToStringUni(new IntPtr(ptr),len/2),
                             handles=Marshal.ReadInt32(p,96),threads=n,session=Marshal.ReadInt32(p,100),
+                            ioWrite=Marshal.ReadInt64(p,240), // WriteTransferCount includes non-disk IO.
                             hardFaults=unchecked((uint)Marshal.ReadInt32(p,16)),privateBytes=Marshal.ReadInt64(p,200),cpu=Marshal.ReadInt64(p,40)+Marshal.ReadInt64(p,48),
                             read=ext<=size-40?Marshal.ReadInt64(p,ext):-1,write=ext<=size-40?Marshal.ReadInt64(p,ext+8):-1};
                     }
                     if(next==0)break;pos+=next;
                 }
+                processCount=Math.Min(1024,rows.Count+16);
                 return rows;
             }finally{Marshal.FreeHGlobal(buffer);}
         }

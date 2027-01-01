@@ -24,6 +24,7 @@ internal sealed class RunReports {
     DateTime nextPolicy;
     string policyWarning="";
     readonly DesktopHistory performance;
+    readonly Reproduction reproduction=new Reproduction();
     Sample latest;
     Thread worker;
     readonly NetworkMonitor network;
@@ -185,6 +186,8 @@ internal sealed class RunReports {
         }
         else if(hang){
             b.AppendLine("应用停止响应。该事件本身不能确认进程发生异常崩溃。");
+            long born=HangEvidence.Birth(f);
+            if(born>0)b.AppendLine("挂起进程启动 UTC  "+born);
             string type=Field(f,"HangType","9");
             if(type!="")b.AppendLine("挂起类型  "+type);
         }
@@ -220,9 +223,14 @@ internal sealed class RunReports {
             if(!found)b.AppendLine("在事件前一分钟内未找到匹配的系统线索。");
         }catch(EventLogException){b.AppendLine("相关事件暂时无法读取。");}
         catch(UnauthorizedAccessException){b.AppendLine("相关事件的读取权限不足。");}
-        var sample=Before(f.time);
+        Sample capture;
+        var sample=Before(f.time,out capture);
         b.AppendLine().AppendLine("事件前的硬件采样");
         b.AppendLine(sample==null?"此前 30 秒内没有可用采样。":Describe(sample));
+        bool covered=capture!=null;
+        if(covered)b.AppendLine("事件前 5 秒内的系统采样　CPU "+capture.metrics["CPU load %"].ToString("0.#")+
+            "%　内存 "+capture.metrics["Memory load %"].ToString("0.#")+"%　DPC "+capture.metrics["CPU DPC %"].ToString("0.##")+
+            "%　硬件中断 "+capture.metrics["CPU ISR %"].ToString("0.##")+"%。");
         if(sample!=null && sample.metrics.Any(p=>p.Key.EndsWith("thermal limit") && p.Value==1))b.AppendLine("该样本中 GPU 热限制标志有效。");
         b.AppendLine("相邻的系统事件和采样反映同一时间段的状态，不能单凭时间接近确定软件故障原因。");
         b.AppendLine("事件索引　"+file);
@@ -230,11 +238,18 @@ internal sealed class RunReports {
         var items=Sections(previous).Where(item=>!item.Contains("事件索引　"+file)).Concat(new[]{b.ToString()});
         ReportFiles.Publish(root,path,string.Join(Divider,items.OrderByDescending(item=>item,StringComparer.Ordinal)));
         entries[file]=summary;
+        if(!launch && f.time>=DateTime.UtcNow.AddDays(-1)){
+            try{reproduction.Register(root,ProblemFact.Parse(path,b.ToString(),0,DateTime.UtcNow.Ticks),covered,DateTime.UtcNow.Ticks);}
+            catch(Exception e){System.Diagnostics.Trace.WriteLine("复现计划未更新 "+e.GetType().Name);}
+        }
     }
-    Sample Before(DateTime time){
+    Sample Before(DateTime time,out Sample capture){
         var live=Interlocked.CompareExchange(ref latest,null,null);
         long lower=time.AddSeconds(-30).Ticks;
         Sample best=live!=null && live.utc>=lower && live.utc<=time.Ticks?live:null;
+        // Recorder ticks may be faster than sensor updates. Keep the most recent
+        // complete sample independently so a later CPU-only row cannot hide it.
+        capture=Reproduction.Covered(best,time.Ticks)?best:null;
         foreach(string file in Directory.GetFiles(session,"*.log").OrderByDescending(f=>f)){
             long start;
             if(!long.TryParse(Path.GetFileName(file).Split('-')[0],out start)||start>time.Ticks)continue;
@@ -244,9 +259,10 @@ internal sealed class RunReports {
                 while((line=reader.ReadLine())!=null){
                     var s=Recorder.Decode(line);
                     if(s!=null && s.utc>=lower && s.utc<=time.Ticks && (best==null || s.utc>best.utc))best=s;
+                    if(Reproduction.Covered(s,time.Ticks) && (capture==null || s.utc>capture.utc))capture=s;
                 }
             }
-            if(start<=lower || best!=null)break;
+            if(start<=lower || (best!=null && (capture!=null || start<=time.Ticks-5*TimeSpan.TicksPerSecond)))break;
         }
         return best;
     }
@@ -256,11 +272,13 @@ internal sealed class RunReports {
             (s.metrics.TryGetValue("Memory load %",out used)?"  内存使用率 "+used+"%":"");
     }
     internal void Render(DateTime now,string status){
+        try{reproduction.Save(root);}catch(IOException){status+=" 复现计划未写入。";}catch(UnauthorizedAccessException){status+=" 复现计划写入权限不足。";}
         var s=Interlocked.CompareExchange(ref latest,null,null);
         var b=new StringBuilder().AppendLine("WhereError · 当前运行报告").AppendLine(BootPrefix+Recorder.BootKey(boot))
             .AppendLine("本次开机  "+Stamp(boot)).AppendLine("最近更新  "+Stamp(now)).AppendLine(status).AppendLine(CaptureHealth.Summary(now))
             .AppendLine().AppendLine("最近采样").AppendLine(s==null?"等待采样。":Describe(s))
             .AppendLine().AppendLine(DesktopHistory.Heading).AppendLine(performance.Current(now.Ticks))
+            .AppendLine().AppendLine(Reproduction.Status(root))
             .AppendLine().AppendLine("网络诊断").AppendLine(network.summary)
             .AppendLine().AppendLine("软件和游戏事件（本地时间）");
         if(entries.Count==0)b.AppendLine("目前没有已记录的软件崩溃、无响应或启动失败事件。");

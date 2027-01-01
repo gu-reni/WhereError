@@ -10,6 +10,7 @@ internal sealed class Health {
     internal const string FileName="health.cache", Changes="changes.cache";
     readonly string root;
     readonly ResourceGrowth growth=new ResourceGrowth();
+    readonly SelfMonitor selfMonitor=new SelfMonitor();
     readonly List<string> findings=new List<string>();
     internal IEnumerable<string> Results{get{return findings;}}
     readonly List<string> inventory=new List<string>();
@@ -25,6 +26,8 @@ internal sealed class Health {
                 try{
                     var rows=ProcessComparison.Snapshot();
                     long now=DateTime.UtcNow.Ticks;
+                    try{selfMonitor.Observe(root,now,rows);}
+                    catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex.GetType().Name);}
                     string trends=growth.Update(root,now,rows);
                     try{SoftwareConflicts.Observe(root,now,rows);}
                     catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex.GetType().Name);}

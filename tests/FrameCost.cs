@@ -20,6 +20,15 @@ internal static class FrameCost {
         return stats.median+stats.peak;
     }
     internal static void Run(){
+        foreach(int size in new[]{2049,2048,64,257,44}){
+            var batch=new List<long>{0};
+            for(int j=0;j<size;j++)batch.Add(batch[j]+(10+j%11)*10000L);
+            long first,last;string why;ProcessTraffic.IntervalStats value;
+            ProcessTraffic.FrameEvidence(batch,true,out first,out last,out why,out value);
+            var ordered=batch.Zip(batch.Skip(1),(a,b)=>(b-a)/10000.0).OrderBy(g=>g).ToArray();
+            if(value.p99!=ordered[(size*99-1)/100] || Current(batch)!=Previous(batch))throw new Exception("Stale frame interval");
+        }
+        if(Current(Enumerable.Range(0,44).Select(i=>i*100000L).ToList())!=0)throw new Exception("Short window");
         var keys=new HashSet<ProcessTraffic.ChainKey>();
         if(!keys.Add(new ProcessTraffic.ChainKey(7,0)) || !keys.Add(new ProcessTraffic.ChainKey(7,0x100000001L))
             || !keys.Add(new ProcessTraffic.ChainKey(8,0)) || keys.Add(new ProcessTraffic.ChainKey(7,0)))

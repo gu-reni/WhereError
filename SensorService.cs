@@ -46,6 +46,7 @@ internal sealed class SensorService : ServiceBase {
     void MeasureTraffic(PagingProbe probe){
         int pause;
         var automatic=new AutoMonitor();
+        var reproduction=new Reproduction();
         var desktop=new DesktopPressure();
         desktop.baseline.Restore(Recorder.DefaultRoot,DateTime.UtcNow.Ticks);
         DateTime boot=Recorder.Boot();
@@ -65,6 +66,8 @@ internal sealed class SensorService : ServiceBase {
             if(mode!=previous){since=DateTime.UtcNow.Ticks;previous=mode;}
             if(!stop.WaitOne(0))try{ProcessTraffic.MeasureFrames(stop,window,probe,mode==Tracking.Deep,since,mode,desktop);}catch(Exception e){Trace.WriteLine("帧采样暂不可用。"+e.Message);}
             pause=automatic.Update(window.scene);
+            if(!deep && mode==Tracking.Normal && pause==22000 && !stop.WaitOne(0))
+                reproduction.Start(Recorder.DefaultRoot,window.scene,DateTime.UtcNow.Ticks,AppUsage.Resolve);
             if(deep)pause=1000;
             next=deep?Tracking.Deep:pause==1000?Tracking.Burst:pause==7000?Tracking.Game:Tracking.Normal;
             if(window.scene!=null){
@@ -140,11 +143,12 @@ internal sealed class SensorService : ServiceBase {
                                 Volatile.Write(ref cpuLoad,pair.Value);Interlocked.Exchange(ref cpuAt,sample.utc);break;
                             }
                             bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
-                            if(deep)Hardware.Interrupts(sample.metrics);
+                            var scene=sample.traffic==null?null:sample.traffic.scene;
+                            bool tracing=AutoMonitor.Active(scene,sample.utc) && scene.automatic==Reproduction.Mode;
+                            if(deep || tracing)Hardware.Interrupts(sample.metrics);
                             else Hardware.ResetInterrupts();
                             Write(view,sample);
-                            var scene=sample.traffic==null?null:sample.traffic.scene;
-                            int interval=deep?2000:!AutoMonitor.Active(scene,sample.utc)?5000:scene.automatic==AutoMonitor.Burst?2000:3000;
+                            int interval=deep || tracing?2000:!AutoMonitor.Active(scene,sample.utc)?5000:scene.automatic==AutoMonitor.Burst?2000:3000;
                             if(stop.WaitOne(interval))break;
                         }while(true);
                     }catch(Exception e){

@@ -141,7 +141,12 @@ internal static class RecurringPatterns {
         }
         b.AppendLine();
         if(!enough || incomplete)b.AppendLine("数据不足。每项至少需要 "+min+" 个故障窗口和 10 个对照窗口。");
-        else if(best>=0)b.AppendLine("优先核对　"+Labels[best]+" 在故障时更常见。"+Advice[best]);
+        else if(best>=0){
+            var level=EvidenceGrade.Association(cases.Count(w=>w.values[best]==1),cases.Count(w=>w.values[best]>=0),
+                controls.Count(w=>w.values[best]>=0),controls.Count(w=>w.values[best]==1),min);
+            b.AppendLine(level+"　优先核对　"+Labels[best]+" 在故障时更常见。"+Advice[best]);
+            b.AppendLine(EvidenceGrade.Explain(level));
+        }
         else b.AppendLine("已有对照中未见明显偏向故障窗口的重复线索。");
         b.AppendLine("筛选条件为至少半数故障窗口出现，且比对照高至少 25 个百分点。CPU 与内存取窗口结束后 8 秒内的系统采样。");
         return b.Append(Limits).ToString();

@@ -12,6 +12,7 @@ internal sealed class ProblemFact {
     public string key,incident,kind,app,version,identity,signature,source,boot,gap,reportId,timeBasis,links,startup;
     public string errorCode;
     public long occurred,found;
+    public long hungBorn;
     public int section;
     internal string path,original;
     internal DateTime At {get{return new DateTime(occurred,DateTimeKind.Utc).ToLocalTime();}}
@@ -76,6 +77,8 @@ internal sealed class ProblemFact {
             if(!Regex.IsMatch(f.identity,"^[0-9A-F]{64}$") || !Regex.IsMatch(f.version,@"^\d+(\.\d+){1,3}$"))
                 f.gap+="程序身份或版本不足，待核对。";
             else if(a.hang){
+                long born;
+                if(long.TryParse(Line(part,"挂起进程启动 UTC  "),out born) && born>0 && born<=f.occurred)f.hungBorn=born;
                 string type=Line(part,"挂起类型  ");
                 if(type!="" && type!="Unknown")f.signature=type;
             }else if(a.Signature!=null)f.signature=a.code+" · "+a.module;

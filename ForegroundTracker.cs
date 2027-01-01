@@ -26,13 +26,17 @@ internal sealed class ForegroundTracker : IDisposable {
     int pid;
     long since;
     readonly Func<int,long,long,Action> prepare;
+    readonly HangEvidence hang;
     static string Name(int session){return "WhereError.Foreground.16."+session;}
     void Set(IntPtr hwnd){
         int current=0;if(hwnd!=IntPtr.Zero)GetWindowThreadProcessId(hwnd,out current);
         lock(sync){if(pid!=current){since=DateTime.UtcNow.Ticks;pid=current;}}
     }
     internal ForegroundTracker(string endpoint=null,Func<int,long,long,Action> onSample=null){
-        if(endpoint==null)prepare=new AppUsage(Tracking.Folder).Prepare;
+        if(endpoint==null){
+            prepare=new AppUsage(Tracking.Folder).Prepare;
+            hang=new HangEvidence(Tracking.Folder);
+        }
         else prepare=onSample;
         callback=(h,e,w,o,c,t,m)=>Set(w);
         hook=SetWinEventHook(3,3,IntPtr.Zero,callback,0,0,0);
@@ -70,10 +74,12 @@ internal sealed class ForegroundTracker : IDisposable {
                 if(stopping)return;
                 Action append=null;
                 try{
-                    Set(GetForegroundWindow());
+                    IntPtr foreground=GetForegroundWindow();
+                    Set(foreground);
                     lock(sync){BitConverter.GetBytes(pid).CopyTo(msg,0);BitConverter.GetBytes(since).CopyTo(msg,4);}
                     server.Write(msg,0,msg.Length);
                     server.WaitForPipeDrain();
+                    if(hang!=null)hang.Check(foreground,BitConverter.ToInt32(msg,0),BitConverter.ToInt64(msg,4));
                     if(prepare!=null)append=prepare(BitConverter.ToInt32(msg,0),BitConverter.ToInt64(msg,4),DateTime.UtcNow.Ticks);
                 }catch(IOException){}
                 server.Disconnect();

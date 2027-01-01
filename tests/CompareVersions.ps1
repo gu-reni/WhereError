@@ -1,13 +1,14 @@
-﻿param([ValidateRange(0,20)][int]$Cycles=0,[switch]$Queue,[switch]$SyncClient)
+﻿param([ValidateRange(0,20)][int]$Cycles=0,[switch]$Queue,[switch]$SyncClient,[ValidateSet('v2.5','v3.0')][string]$Baseline='v2.5')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $root=Join-Path $env:TEMP ('WECompare-'+[guid]::NewGuid())
 [void][IO.Directory]::CreateDirectory($root)
 try{
-    $rev=git rev-parse 'v2.5^{commit}'
-    if($rev -ne 'b5d532baa48ebfa12b9d28bd71cf22f47f5fa2fb'){throw 'Unexpected baseline'}
+    $expected=@{'v2.5'='b5d532baa48ebfa12b9d28bd71cf22f47f5fa2fb';'v3.0'='443309b3dfc79d5875e4a3e477ccbb2b50b12b9b'}
+    $rev=git rev-parse "$Baseline^{commit}"
+    if($rev -ne $expected[$Baseline]){throw 'Unexpected baseline'}
     git archive --format=zip "--output=$root\source.zip" $rev -- ':(top,glob)*.cs'
-    if($LASTEXITCODE){throw 'Cannot extract v2.5'}
+    if($LASTEXITCODE){throw "Cannot extract $Baseline"}
     Expand-Archive -LiteralPath "$root\source.zip" -DestinationPath "$root\base"
     $refs=Join-Path $PWD 'vendor\build'
     [void][Reflection.Assembly]::LoadFrom("$refs\LibreHardwareMonitorLib.dll")
@@ -17,7 +18,7 @@ try{
         $folder=if($v -eq 'base'){"$root\base"}else{$PWD.Path}
         $sources=(Get-ChildItem -LiteralPath $folder -Filter '*.cs').FullName
         $dll="$root\$v.dll"
-        $flag=if($v -eq 'base'){'/define:BASELINE'}else{'/define:CANDIDATE'}
+        $flag=if($v -eq 'base' -and $Baseline -eq 'v2.5'){'/define:BASELINE'}else{'/define:CANDIDATE'}
         & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo $flag /optimize+ /platform:x64 /target:library /resource:WhereError.ico,mark.ico /r:Microsoft.CSharp.dll /r:System.ServiceProcess.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll "/r:$refs\LibreHardwareMonitorLib.dll" /r:System.Management.dll /r:System.Web.Extensions.dll /r:System.Xml.Linq.dll "/out:$dll" $sources tests\VersionWorkload.cs
         if($LASTEXITCODE){throw "Compile failed $v"}
         $types[$v]=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($dll)).GetType('VersionWorkload')

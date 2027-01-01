@@ -111,7 +111,7 @@ internal sealed partial class Dashboard {
         };
         var split=Command("拆分本次",()=>change("split"));
         var hide=Command("排除证据",()=>change("hide"));
-        var scene=Command("共同现场",()=>{
+        var scene=Command("故障时间线",()=>{
             var anchor=evidence.SelectedItem as ProblemFact;
             if(anchor!=null)using(var modal=SceneWindow(root,data,anchor,system))modal.ShowDialog(window);
         },true);
@@ -168,9 +168,12 @@ internal sealed partial class Dashboard {
             };
             part(f.app+(f.version==""?"":"  v"+f.version)+"   /   "+f.kind+"\n",strong,Theme.TextPrimary);
             part(f.timeBasis+" "+f.At.ToString("yyyy-MM-dd HH:mm:ss")+"     发现于 "+new DateTime(f.found,DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")+"\n\n",regular,Theme.TextMuted);
+            var level=EvidenceGrade.For(f);
+            part(level+"　",emphasis,EvidenceGrade.Ink(Theme,level));part(EvidenceGrade.Explain(level)+"\n",regular,Theme.TextMuted);
             part("先试　",emphasis,Theme.AccentTeal);part(f.Next+"\n",regular,Theme.TextPrimary);
             part("依据　",emphasis,Theme.TextSecondary);
-            part(f.source+(f.signature==""?"":"    "+f.signature)+StartupDiagnosis.Detail(f)+ErrorGuide.Summary(f)+"\n",regular,Theme.TextSecondary);
+            part(f.source+(f.signature==""?"":"    "+f.signature)+StartupDiagnosis.Detail(f)+ErrorGuide.Summary(f)+HangEvidence.View(folder,f)+"\n",regular,Theme.TextSecondary);
+            if(f.kind=="软件闪退" || f.kind=="软件无响应")part(Reproduction.Status(root,f)+"\n",regular,Theme.TextSecondary);
             part("限制　"+(f.gap==""?"相同签名只能说明现象相似，不能确认根因。":f.gap)+
                 (f.boot==""?"":"\n启动标识（UTC） "+f.boot),regular,Theme.TextMuted);
             info.Select(0,0);info.ScrollToCaret();

@@ -155,7 +155,7 @@ internal static class SoftwareConflicts {
                 b.TryGetValue(pair.Key,out normal);
                 double rate=(double)observed/n,delta=rate-(double)normal/m;
                 if(rate<.7 || delta<.4)continue;
-                hits.Add(Tuple.Create(delta,pair.Value+"　故障 "+observed+"/"+n+"　对照 "+normal+"/"+m+"　相差 "+(delta*100).ToString("0")+" 个百分点"));
+                hits.Add(Tuple.Create(delta,EvidenceGrade.Association(observed,n,m,normal,min)+"　"+pair.Value+"　故障 "+observed+"/"+n+"　对照 "+normal+"/"+m+"　相差 "+(delta*100).ToString("0")+" 个百分点"));
             }
             foreach(var hit in hits.OrderByDescending(x=>x.Item1).Take(3))text.AppendLine(hit.Item2);
             text.AppendLine(hits.Count==0?"可核对的程序中未见明显差异。":"先保存工作。若是可选的普通应用，在未打开它时重复相同操作，其他条件保持不变。请保留系统、安全与驱动组件。");
