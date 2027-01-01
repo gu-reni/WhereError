@@ -34,7 +34,7 @@ internal static class Recorder {
     internal static readonly ManualResetEvent Shutdown=new ManualResetEvent(false);
     // Produce the wire format in a single buffer. No duplicate UTF-8 conversion or full line concatenation.
     internal static byte[] Packet(Sample s,bool newline){
-        string json=new JavaScriptSerializer().Serialize(s);
+        string json=JournalJson(s);
         int count=Utf8.GetByteCount(json);
         var bytes=new byte[45+count+(newline?1:0)];
         Utf8.GetBytes(json,0,json.Length,bytes,45);
@@ -44,6 +44,33 @@ internal static class Recorder {
         }
         bytes[44]=32;if(newline)bytes[bytes.Length-1]=10;
         return bytes;
+    }
+    [ThreadStatic] static Dictionary<string,string> metricNames;
+    [ThreadStatic] static StringBuilder scratch;
+    // Match the framework's escaping and number format, without reflecting over every metric.
+    static string JournalJson(Sample s){
+        var js=new JavaScriptSerializer();
+        if(s==null || s.metrics==null || s.metrics.Count>512 || s.traffic!=null)return js.Serialize(s);
+        var culture=System.Globalization.CultureInfo.InvariantCulture;
+        if(metricNames==null)metricNames=new Dictionary<string,string>();
+        var b=scratch??new StringBuilder(16384);
+        scratch=null;b.Clear();
+        b.Append("{\"scene\":").Append(js.Serialize(s.scene)).Append(",\"traffic\":null,\"driveStatus\":").Append(js.Serialize(s.driveStatus))
+            .Append(",\"sensorStatus\":").Append(js.Serialize(s.sensorStatus)).Append(",\"sensorUtc\":").Append(s.sensorUtc.ToString(culture))
+            .Append(",\"utc\":").Append(s.utc.ToString(culture)).Append(",\"metrics\":{");
+        bool comma=false;
+        foreach(var pair in s.metrics){
+            if(comma)b.Append(',');
+            string k;
+            if(!metricNames.TryGetValue(pair.Key,out k)){
+                if(metricNames.Count>=512)metricNames.Clear();
+                metricNames[pair.Key]=k=js.Serialize(pair.Key);
+            }
+            b.Append(k).Append(':').Append(pair.Value.ToString("R",culture));comma=true;
+        }
+        string json=b.Append("}}").ToString();
+        if(b.Capacity<=32768)scratch=b;
+        return json;
     }
     internal static string Encode(Sample s){
         string json=new JavaScriptSerializer().Serialize(s);
@@ -124,9 +151,11 @@ internal static class Recorder {
                 var writer=new Thread(()=>WriteQueue(dir,queue)){Priority=ThreadPriority.BelowNormal,Name="Journal writer"};writer.Start();
                 if(Environment.UserInteractive)Console.CancelKeyPress+=(o,e)=>{e.Cancel=true;Shutdown.Set();};
                 try{
+                    // Hardware driver calls and journal collection yield to foreground work.
+                    Thread.CurrentThread.Priority=ThreadPriority.BelowNormal;
                     DateTime fastUntil=DateTime.MinValue;
                     do{
-                        var data=new Dictionary<string,double>(); Hardware.Sample(data);
+                        var data=new Dictionary<string,double>(32); Hardware.Sample(data,!Environment.UserInteractive);
                         string sensorStatus;long sensorUtc;
                         bool busy=Hardware.Extra(data,out sensorStatus,out sensorUtc)||data.Any(p=>p.Key.EndsWith("load %") && !p.Key.StartsWith("Memory") && p.Value>=50);
                         if(busy)fastUntil=DateTime.UtcNow.AddSeconds(10);

@@ -240,14 +240,14 @@ internal static class ProcessTraffic {
             List<long> times;
             if(!chains.TryGetValue(key,out times)){
                 if(chains.Count>=128){capped=true;return;}
-                chains[key]=times=new List<long>();
+                chains[key]=times=new List<long>(haveFocus && r.pid==initial.Item1?512:32);
             }
             if(times.Count<8192)times.Add(r.timestamp);else capped=true;
         };
         var window=new TrafficWindow();
         Trace(stop,"WhereError.FrameRates",dxgi,2,4000,receive,window);
         scene.from=window.start;scene.to=window.end;
-        var finalCounts=initialCounts!=null?ProcessComparison.Snapshot():null;counterClock.Stop();
+        var finalCounts=initialCounts!=null?ProcessComparison.Snapshot(initialCounts):null;counterClock.Stop();
         var paging=haveFocus || desktop!=null?probe.End():null;
         var finalFocus=console>=0?ForegroundTracker.Read(console):null;
         long initialStart=scene.candidateStart;

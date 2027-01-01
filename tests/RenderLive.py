@@ -10,12 +10,13 @@ import hashlib
 import base64
 from pathlib import Path
 
-def correlate(blocks, gpu):
+def correlate(blocks, gpu, timings):
     # Read existing telemetry after the timed loops. Never match by GPU index.
     folders = Path(os.environ["ProgramFiles"])/"WhereError"/"Data"/"sessions"
     if not folders.exists():
         return
     samples = {}
+    journal = set()
     for log in sorted(folders.glob("*/*.log"),key=lambda p:p.stat().st_mtime,reverse=True)[:4]:
         with log.open("rb") as stream:
             for line in stream:
@@ -23,6 +24,9 @@ def correlate(blocks, gpu):
                 if base64.b64encode(hashlib.sha256(raw).digest()) != token:
                     continue
                 record = json.loads(raw)
+                tick = record.get("utc",0)/1e7-62135596800
+                if blocks[0][0] <= tick <= blocks[-1][1]:
+                    journal.add(tick)
                 at = record.get("sensorUtc",0)/1e7-62135596800
                 if not blocks[0][0] <= at <= blocks[-1][1]:
                     continue
@@ -30,6 +34,18 @@ def correlate(blocks, gpu):
                 clock = [v for k,v in metrics.items() if k.startswith(gpu+" | ") and k.endswith(" | GPU Core Clock")]
                 if len(clock)==1:
                     samples[at] = clock[0]
+    # Approximate proximity to journal sampling, not a claim about the driver start time.
+    for label,rows in zip(("light","heavy"),timings):
+        if not rows or not journal:
+            continue
+        near,other = [],[]
+        for ts,cost in rows:
+            group = near if any(-.300 <= ts-end <= .017 for end in journal) else other
+            group.append(cost)
+        for kind,group in (("near",near),("outside",other)):
+            if group:
+                print(label,kind,"journal sample",len(group),"p50 %.3f ms p99 %.3f ms" %
+                      (statistics.median(group),sorted(group)[math.ceil(.99*len(group))-1]))
     for begin,end,hz,idx,median in blocks:
         clocks = [v for t,v in sorted(samples.items()) if begin<=t<=end]
         print("telemetry",hz,("light","heavy")[idx],"p50 %.3f"%median,"core MHz",clocks)
@@ -136,7 +152,7 @@ try:
         cutoff = sorted(ms for _,ms in frames)[math.ceil(.99*len(frames))-1]
         print(label,"within usage checkpoint",len(near),"of",len(frames),"at or above pooled p99",sum(ms>=cutoff for ms in near),"of",sum(ms>=cutoff for _,ms in frames))
     if os.environ.get("WE_CLOCKS")=="1":
-        correlate(blocks,renderer.decode("ascii",errors="replace"))
+        correlate(blocks,renderer.decode("ascii",errors="replace"),timings)
 finally:
     bind(None,None)
     if ctx:

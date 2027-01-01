@@ -12,7 +12,8 @@ internal sealed class Recap {
     internal readonly List<Sample> points=new List<Sample>();
     internal readonly List<string> notes=new List<string>();
     internal readonly ProblemFact target;
-    internal string dump;
+    internal string dump,episode;
+    internal readonly List<FrameScene> scenes=new List<FrameScene>();
     internal Recap(ProblemFact f){target=f;}
     internal void Load(string root,bool live){
         if(target.timeBasis=="仅发现时间"){
@@ -22,9 +23,11 @@ internal sealed class Recap {
         if(at.Year<2000 || at.Year>9998){notes.Add("记录时间无效。");return;}
         try{
             var session=SymptomReport.Session(root,at);
-            if(session!=null)StutterReports.ReadWindow(at.AddSeconds(-60),at.AddSeconds(60),session,points,new List<FrameScene>());
+            if(session!=null)StutterReports.ReadWindow(at.AddMinutes(-5),at.AddSeconds(60),session,points,scenes);
             points.RemoveAll(s=>s.metrics==null);
             points.Sort((a,b)=>a.utc.CompareTo(b.utc));
+            if(points.Count>720){points.RemoveRange(0,points.Count-720);notes.Add("仅展示最近 720 个样本。");}
+            if(target.kind=="游戏卡顿" || target.kind=="网络波动" || target.kind=="桌面帧间隔")episode=target.ReadOriginal();
         }catch(Exception){notes.Add("采样记录读取不完整。");}
         if(target.kind=="蓝屏")notes.Add(SystemReview.Stop(target.errorCode));
         if(live){
@@ -60,14 +63,14 @@ internal sealed class Recap {
             for(int i=0;i<=4;i++)g.DrawLine(pen,area.X,area.Y+i*area.Height/4,area.Right,area.Y+i*area.Height/4);
         }
         using(var pen=new Pen(marker,1.5f){DashStyle=DashStyle.Dash}){
-            int x=area.X+area.Width/2;g.DrawLine(pen,x,area.Y,x,area.Bottom);
+            int x=area.X+area.Width*5/6;g.DrawLine(pen,x,area.Y,x,area.Bottom);
         }
         foreach(var key in new[]{Cpu,Memory})using(var pen=new Pen(key==Cpu?cpu:memory,2.4f))using(var brush=new SolidBrush(pen.Color)){
             Sample last=null;PointF prev=new PointF();
             foreach(var s in points){
                 var v=Value(s,key);
                 if(!v.HasValue){last=null;continue;}
-                var pt=new PointF(area.Left+area.Width*(.5f+(float)(s.utc-target.occurred)/(120*TimeSpan.TicksPerSecond)),area.Bottom-area.Height*(float)v/100);
+                var pt=new PointF(area.Left+area.Width*(5f/6+(float)(s.utc-target.occurred)/(360*TimeSpan.TicksPerSecond)),area.Bottom-area.Height*(float)v/100);
                 if(last!=null && s.utc-last.utc<=8*TimeSpan.TicksPerSecond)g.DrawLine(pen,prev,pt);
                 g.FillEllipse(brush,pt.X-2,pt.Y-2,4,4);
                 last=s;prev=pt;
@@ -96,11 +99,11 @@ internal sealed class Recap {
             g.Clear(Color.White);
             g.DrawString("WhereError     /     匿名复盘",font,teal,48,40);
             g.DrawString(Category+"    ·    "+EvidenceGrade.For(target),bold,ink,46,90);
-            g.DrawString("前后各 60 秒   /   峰值对照   /   缺失项显示为横线",font,ink,48,155);
+            g.DrawString("故障前 5 分钟至后 1 分钟   /   峰值对照   /   缺失项显示为横线",font,ink,48,155);
             g.DrawString("CPU    "+Compare(Cpu),font,teal,48,211);
             g.DrawString("内存提交率    "+Compare(Memory),font,Brushes.RoyalBlue,525,211);
             Plot(g,new Rectangle(55,275,1000,195),Color.Gainsboro,Color.Teal,Color.RoyalBlue,Color.DarkOrange);
-            g.DrawString("提前 60 秒",font,ink,47,484);g.DrawString("故障点",font,ink,518,484);g.DrawString("之后 60 秒",font,ink,945,484);
+            g.DrawString("提前 5 分钟",font,ink,47,484);g.DrawString("故障点",font,ink,849,484);g.DrawString("之后 60 秒",font,ink,945,484);
             g.DrawString("DPC  "+Peak(Dpc)+"     ISR  "+Peak(Isr)+"       ·       "+points.Count+" 个样本",font,ink,48,550);
             g.DrawString(Advice,font,ink,48,605);
             g.DrawString("等级针对记录中的现象。同期发生不等于存在因果关系。",font,teal,48,654);

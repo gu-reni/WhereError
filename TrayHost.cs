@@ -12,27 +12,44 @@ internal sealed class TrayHost : NativeWindow,IDisposable {
     [DllImport("user32")] static extern bool PostMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
     [DllImport("user32")] static extern bool AllowSetForegroundWindow(int pid);
     readonly NotifyIcon icon=new NotifyIcon();
-    readonly ContextMenuStrip menu=new ContextMenuStrip();
+    [DllImport("user32")] static extern IntPtr CreatePopupMenu();
+    [DllImport("user32")] static extern bool DestroyMenu(IntPtr menu);
+    [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool AppendMenu(IntPtr menu,uint flags,UIntPtr id,string text);
+    [DllImport("user32")] static extern int TrackPopupMenu(IntPtr menu,uint flags,int x,int y,int reserved,IntPtr owner,IntPtr rect);
     readonly Icon mark;
     Process panel;
     internal TrayHost(){
         CreateHandle(new CreateParams{Caption="WhereError.PrivateTray",Style=0});
         using(var s=typeof(App).Assembly.GetManifestResourceStream("mark.ico"))mark=new Icon(s,SystemInformation.SmallIconSize);
         icon.Icon=mark;icon.Text="WhereError";
-        menu.Items.Add("打开 WhereError",null,(o,e)=>Show(0));
-        menu.Items.Add(RecentReview.Title,null,(o,e)=>Show(1));
-        menu.Items.Add("查看自动卡顿记录",null,(o,e)=>Show(2));
-        menu.Items.Add("稳定性日历",null,(o,e)=>Show(3));
-        menu.Items.Add("移除后台服务…",null,(o,e)=>{
+        icon.MouseUp+=(o,e)=>{if(e.Button==MouseButtons.Right)Popup();};
+        icon.DoubleClick+=(o,e)=>Show(0);icon.Visible=true;
+    }
+    void Popup(){
+        var menu=CreatePopupMenu();
+        if(menu==IntPtr.Zero)return;
+        int choice;
+        try{
+            var labels=new[]{"打开 WhereError",RecentReview.Title,"查看自动卡顿记录","稳定性日历","移除后台服务…","退出界面"};
+            for(uint i=0;i<labels.Length;i++){
+                if(i==4)AppendMenu(menu,0x800,UIntPtr.Zero,null);
+                if(!AppendMenu(menu,0,(UIntPtr)(i+1),labels[i]))return;
+            }
+            var pt=Cursor.Position;
+            SetForegroundWindow(Handle);
+            choice=TrackPopupMenu(menu,0x102,pt.X,pt.Y,0,Handle,IntPtr.Zero);
+            PostMessage(Handle,0,IntPtr.Zero,IntPtr.Zero);
+        }finally{DestroyMenu(menu);}
+        if(choice>=1 && choice<=4)Show(choice-1);
+        if(choice==5){
             if(!App.Exists() || MessageBox.Show("停止记录并移除开机自启和开始菜单快捷方式？历史数据将保留。","WhereError",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
             try{using(var p=Process.Start(new ProcessStartInfo(Application.ExecutablePath,"settings remove"){UseShellExecute=true,Verb="runas"})){}}
             catch(System.ComponentModel.Win32Exception ex){if(ex.NativeErrorCode!=1223)MessageBox.Show(ex.Message,"WhereError");}
-        });
-        menu.Items.Add("退出界面",null,(o,e)=>{
+        }else if(choice==6){
             if(panel!=null && !panel.HasExited)panel.CloseMainWindow();
             Application.ExitThread();
-        });
-        icon.ContextMenuStrip=menu;icon.DoubleClick+=(o,e)=>Show(0);icon.Visible=true;
+        }
     }
     internal void Show(int page){
         try{
@@ -52,7 +69,7 @@ internal sealed class TrayHost : NativeWindow,IDisposable {
         base.WndProc(ref m);
     }
     public void Dispose(){
-        icon.Visible=false;icon.Dispose();menu.Dispose();mark.Dispose();
+        icon.Visible=false;icon.Dispose();mark.Dispose();
         if(panel!=null)panel.Dispose();
         if(Handle!=IntPtr.Zero)DestroyHandle();
     }

@@ -19,6 +19,7 @@ foreach($round in 1..3){
         [pscustomobject]@{Round=$round;Name=$name;Seconds=[math]::Round($time/1e7,2)
             CPU=[math]::Round(100*($b.PercentProcessorTime-$a.PercentProcessorTime)/$time/[Environment]::ProcessorCount,4)
             MiB=[math]::Round($b.PrivateBytes/1MB,2)
+            PrivateResidentMiB=[math]::Round($b.WorkingSetPrivate/1MB,2)
             WriteKiB=[math]::Round(($b.IOWriteBytesPersec-$a.IOWriteBytesPersec)/1KB,1)}
     }
     $prev=$next

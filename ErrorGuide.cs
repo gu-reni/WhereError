@@ -88,6 +88,9 @@ internal static class ErrorGuide {
                 if((code>>16)==0x8007 && (code&65535)!=0)return Find(Domain.Win32,code&65535);
                 switch(code){
                     case 0:return new Entry("操作成功","这个结果只描述该次调用。","对照失败步骤的原始返回值。");
+                    case 0x887a0005:return new Entry("图形设备已移除或驱动状态变化","也可能由驱动更新或重置引起。","查看应用的设备移除原因与同期显示事件。");
+                    case 0x887a0006:return new Entry("图形设备执行挂起","不能单凭此码判断显卡损坏。","核对图形接口、应用版本与显示驱动恢复记录。");
+                    case 0x887a0007:return new Entry("图形设备已重置","没有指明触发重置的具体任务。","对照同一场景的帧时间与驱动事件。");
                     case 0x80004001:return new Entry("所请求功能未实现","当前组件没有提供该功能。","核对软件版本与功能要求。");
                     case 0x80004002:return new Entry("不支持请求的接口","代码没有指出具体组件。","核对调用软件与扩展的版本兼容性。");
                     case 0x80004003:return new Entry("指针无效","调用过程使用了无效指针，无法确定责任模块。","记录复现步骤和软件版本，对照应用日志。");
@@ -98,6 +101,8 @@ internal static class ErrorGuide {
                 break;
             case Domain.Exception:
                 switch(code){
+                    case 0xc0000006:return new Entry("页面读入失败","可能涉及本机存储或远程文件。","核对附加状态码、文件所在位置及读取异常。");
+                    case 0xc0000409:return new Entry("程序触发快速失败","需要附加参数才能区分具体原因。","查看异常子码与当前应用版本的故障记录。");
                     case 0xc0000005:return new Entry("内存访问冲突","程序访问了无效或受限的地址，不能据此判定内存条损坏。","对照多次闪退的模块、版本和操作步骤。");
                     case 0xc0000017:return new Entry("内存分配失败","可用内存、提交上限和程序自身限制都可能有关。","查看故障时的提交率和进程资源趋势。");
                     case 0xc000001d:return new Entry("非法指令","无法单凭此码确定处理器是否兼容。","核对软件公布的处理器与指令集要求。");
@@ -126,6 +131,8 @@ internal static class ErrorGuide {
                     case 0xef:return new Entry("关键系统进程终止","无法仅凭停止码确定是哪个进程或终止原因。","核对转储、应用错误和存储事件的先后顺序。");
                     case 0x116:return new Entry("显卡超时后恢复失败","显示驱动、硬件或其他系统负载都可能有关。","对照显示驱动版本及此前是否有超时恢复事件。");
                     case 0x124:return new Entry("系统报告不可纠正的硬件错误","停止码本身没有指出哪个部件损坏。","核对同一时间的 WHEA 记录及对应设备。");
+                    case 0x101:return new Entry("处理器时钟中断超时",dump,"对照处理器负载、固件变更及硬件错误报告。");
+                    case 0x119:return new Entry("图形调度出现严重错误",dump,"查看显示驱动版本与显卡恢复事件。");
                     case 0x133:return new Entry("延迟调用或中断处理耗时异常",dump,"检查同期 DPC 和中断占用，核对转储中的调用栈。");
                 }
                 break;
@@ -223,7 +230,8 @@ internal sealed partial class Dashboard {
         var footer=new Panel{Dock=DockStyle.Fill,Margin=new Padding(0,6,0,0)};
         var close=Command("关闭",()=>dialog.Close(),true);close.Dock=DockStyle.Right;
         footer.Controls.Add(label("本机查询，不上传输入内容，也不会自动更改设置。",Theme.TextMuted,bodyFont));
-        footer.Controls.Add(close);layout.Controls.Add(footer,0,5);
+        var book=Command("离线手册",()=>{using(var manual=Handbook(target))manual.ShowDialog(dialog);});book.Dock=DockStyle.Right;
+        footer.Controls.Add(book);footer.Controls.Add(close);layout.Controls.Add(footer,0,5);
         dialog.CancelButton=close;dialog.Controls.Add(layout);
         dialog.Shown+=(s,e)=>{input.Focus();input.SelectAll();};
         return dialog;

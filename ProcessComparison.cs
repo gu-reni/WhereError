@@ -25,7 +25,7 @@ internal sealed class ProcessComparison {
     }
     [DllImport("ntdll")] static extern int NtQuerySystemInformation(int kind,IntPtr buffer,int length,out int used);
     static int capacity=1024*1024,processCount=256;
-    internal static Dictionary<int,Counter> Snapshot(){
+    internal static Dictionary<int,Counter> Snapshot(Dictionary<int,Counter> first=null){
         if(IntPtr.Size!=8)return null;
         int length=capacity;
         while(length<=32*1024*1024){
@@ -48,7 +48,11 @@ internal sealed class ProcessComparison {
                     long pid=Marshal.ReadInt64(p,80),ptr=Marshal.ReadInt64(p,64);
                     int len=(ushort)Marshal.ReadInt16(p,56);
                     if(pid>0 && pid<=int.MaxValue && len>0 && len<=1024 && ptr>=buffer.ToInt64()+pos && ptr<=buffer.ToInt64()+pos+size-len){
-                        rows[(int)pid]=new Counter{born=Marshal.ReadInt64(p,32),name=Marshal.PtrToStringUni(new IntPtr(ptr),len/2),
+                        long born=Marshal.ReadInt64(p,32);
+                        Counter prior;
+                        string name=first!=null && born>0 && first.TryGetValue((int)pid,out prior) && prior.born==born &&
+                            prior.name!=null && prior.name.Length*2==len?prior.name:Marshal.PtrToStringUni(new IntPtr(ptr),len/2);
+                        rows[(int)pid]=new Counter{born=born,name=name,
                             handles=Marshal.ReadInt32(p,96),threads=n,session=Marshal.ReadInt32(p,100),
                             ioWrite=Marshal.ReadInt64(p,240), // WriteTransferCount includes non-disk IO.
                             hardFaults=unchecked((uint)Marshal.ReadInt32(p,16)),privateBytes=Marshal.ReadInt64(p,200),cpu=Marshal.ReadInt64(p,40)+Marshal.ReadInt64(p,48),

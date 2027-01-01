@@ -11,9 +11,28 @@ internal static class SensorWire {
     static readonly Encoding Strict=new UTF8Encoding(false,true);
     static void Put(BinaryWriter w,string value){w.Write(value!=null);if(value!=null)w.Write(value);}
     static string Get(BinaryReader r){return r.ReadBoolean()?r.ReadString():null;}
-    internal static byte[] Pack(Sample s){
-        if(s.metrics==null || s.metrics.Count>4096 || s.scene!=null)return Recorder.Packet(s,false);
-        using(var stream=new MemoryStream(Math.Min(65536,512+100*s.metrics.Count)))
+    // Only the publishing thread owns this buffer. Published traffic windows are immutable.
+    internal sealed class Publisher {
+        internal MemoryStream buffer;
+        TrafficWindow last;
+        string text;
+        internal string Traffic(TrafficWindow value){
+            if(value!=last){
+                text=value==null?null:new JavaScriptSerializer().Serialize(value);
+                last=value;
+            }
+            return text;
+        }
+    }
+    internal static byte[] Pack(Sample s){int length;return Encode(s,null,out length);}
+    internal static byte[] Encode(Sample s,Publisher owner,out int length){
+        if(s.metrics==null || s.metrics.Count>4096 || s.scene!=null){
+            var legacy=Recorder.Packet(s,false);length=legacy.Length;return legacy;
+        }
+        var stream=owner==null?null:owner.buffer;
+        if(stream==null || stream.Capacity>65536)stream=new MemoryStream(Math.Min(65536,512+100*s.metrics.Count));
+        if(owner!=null)owner.buffer=stream;
+        stream.SetLength(0);
         using(var w=new BinaryWriter(stream,Strict,true)){
             w.Write(Tag);stream.Position=36;
             w.Write(s.utc);w.Write(s.sensorUtc);Put(w,s.sensorStatus);Put(w,s.driveStatus);
@@ -25,10 +44,11 @@ internal static class SensorWire {
                     w.Write((int)scaled);
                 else{w.Write(int.MinValue);w.Write(pair.Value);}
             }
-            Put(w,s.traffic==null?null:new JavaScriptSerializer().Serialize(s.traffic));
+            Put(w,owner!=null?owner.Traffic(s.traffic):s.traffic==null?null:new JavaScriptSerializer().Serialize(s.traffic));
             w.Flush();
-            var data=stream.ToArray();
-            using(var sha=SHA256.Create())Buffer.BlockCopy(sha.ComputeHash(data,36,data.Length-36),0,data,4,32);
+            length=(int)stream.Length;
+            var data=owner==null?stream.ToArray():stream.GetBuffer();
+            using(var sha=SHA256.Create())Buffer.BlockCopy(sha.ComputeHash(data,36,length-36),0,data,4,32);
             return data;
         }
     }

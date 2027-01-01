@@ -38,7 +38,7 @@ internal static class Hardware {
         previousDpc=dpc;previousInterrupt=interrupt;previousTotal=total;
     }
     internal static void ResetInterrupts(){previousTotal=0;}
-    internal static void Sample(Dictionary<string,double> data) {
+    internal static void Sample(Dictionary<string,double> data,bool shared=false) {
         long i,k,u;
         if(GetSystemTimes(out i,out k,out u)) {
             long total=k+u;
@@ -52,10 +52,10 @@ internal static class Hardware {
             data["Memory available GiB"]=Math.Round(m.free/1073741824.0,2);
             data["Memory used GiB"]=Math.Round((m.total-m.free)/1073741824.0,2);
         }
-        Nvidia.Read(data);
+        if(!shared || !GraphicsChannel.Read(GraphicsChannel.Name,data))Nvidia.Read(data);
     }
     // Read the driver-installed NVML only from trusted installation directories.
-    static class Nvidia {
+    internal static class Nvidia {
         [DllImport("kernel32",CharSet=CharSet.Unicode)] static extern IntPtr LoadLibrary(string path);
         [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlInit_v2();
         [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlDeviceGetCount_v2(out uint count);
@@ -79,11 +79,30 @@ internal static class Hardware {
                 }
                 foreach(var device in devices){
                     var h=device.Value; var p="GPU "+device.Key+" "; uint v; Util util;
+#if ARCHITECTURE
+                    var timer=System.Diagnostics.Stopwatch.StartNew();
+                    Action<string> mark=key=>{Console.Write(key+" "+timer.Elapsed.TotalMilliseconds.ToString("0.00")+" ");timer.Restart();};
+#endif
                     if(nvmlDeviceGetTemperature(h,0,out v)==0)data[p+"temperature C"]=v;
+#if ARCHITECTURE
+                    mark("temp");
+#endif
                     if(nvmlDeviceGetUtilizationRates(h,out util)==0)data[p+"load %"]=util.gpu;
+#if ARCHITECTURE
+                    mark("load");
+#endif
                     if(nvmlDeviceGetPowerUsage(h,out v)==0)data[p+"power W"]=v/1000.0;
+#if ARCHITECTURE
+                    mark("power");
+#endif
                     if(nvmlDeviceGetClockInfo(h,0,out v)==0)data[p+"clock MHz"]=v;
+#if ARCHITECTURE
+                    mark("clock");
+#endif
                     if(reasonSupported)try{ulong r;if(nvmlDeviceGetCurrentClocksThrottleReasons(h,out r)==0)data[p+"thermal limit"]=(r&0x60)!=0?1:0;}catch(EntryPointNotFoundException){reasonSupported=false;}
+#if ARCHITECTURE
+                    mark("thermal");Console.WriteLine();
+#endif
                 }
             } catch(EntryPointNotFoundException){devices.Clear();} catch(DllNotFoundException){devices.Clear();}
         }

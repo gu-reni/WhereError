@@ -15,7 +15,8 @@ internal sealed class SensorService : ServiceBase {
     internal const string Channel=@"Global\WhereError.Sensors.v2";
     internal const int Capacity=512*1024;
     readonly ManualResetEvent stop=new ManualResetEvent(false);
-    Thread worker,rates,storage;
+    Thread worker,rates,storage,graphics;
+    readonly ManualResetEvent graphicsReady=new ManualResetEvent(false);
     volatile string driveStatus;
     volatile TrafficWindow lastTraffic;
     static long cpuAt;
@@ -27,7 +28,12 @@ internal sealed class SensorService : ServiceBase {
 
     internal SensorService(){ServiceName=NameOnSystem;AutoLog=false;CanShutdown=true;}
     protected override void OnStart(string[] args){
-        stop.Reset();worker=new Thread(Publish){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Hardware sensors"};worker.Start();
+        stop.Reset();graphicsReady.Reset();
+        graphics=new Thread(()=>GraphicsChannel.Serve(GraphicsChannel.Name,stop,graphicsReady,
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null),new SecurityIdentifier(WellKnownSidType.LocalServiceSid,null),
+            Hardware.Nvidia.Read)){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Graphics requests"};
+        graphics.Start();graphicsReady.WaitOne(1000);
+        worker=new Thread(Publish){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Hardware sensors"};worker.Start();
         storage=new Thread(delegate(){
             do{
                 try{
@@ -44,7 +50,7 @@ internal sealed class SensorService : ServiceBase {
         storage.Start();
         rates=new Thread(MeasureTraffic){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Network process rates"};rates.Start();
     }
-    protected override void OnStop(){stop.Set();if(worker!=null)worker.Join(7000);if(rates!=null)rates.Join(5000);}
+    protected override void OnStop(){stop.Set();if(graphics!=null)graphics.Join(2000);if(worker!=null)worker.Join(7000);if(rates!=null)rates.Join(5000);}
     protected override void OnShutdown(){OnStop();}
 
     void MeasureTraffic(){
@@ -167,15 +173,17 @@ internal sealed class SensorService : ServiceBase {
                     }catch(Exception e){
                         Write(view,new Sample{utc=DateTime.UtcNow.Ticks,metrics=new Dictionary<string,double>(),sensorStatus=e.Message,traffic=lastTraffic,driveStatus=driveStatus});
                         stop.WaitOne(15000);
-                    }finally{if(computer!=null)computer.Close();}
+                    }finally{sensorKeys=null;if(computer!=null)computer.Close();}
                 }
             }
         }catch(Exception){Environment.Exit(1);}
     }
+    [ThreadStatic] static SensorWire.Publisher publisher;
     internal static void Write(MemoryMappedViewAccessor view,Sample sample){
-        byte[] bytes=SensorWire.Pack(sample);
-        if(bytes.Length>Capacity-4)throw new IOException("硬件样本超过容量");
-        view.Write(0,0);view.WriteArray(4,bytes,0,bytes.Length);Thread.MemoryBarrier();view.Write(0,bytes.Length);
+        int count;
+        byte[] bytes=SensorWire.Encode(sample,publisher??(publisher=new SensorWire.Publisher()),out count);
+        if(count>Capacity-4)throw new IOException("硬件样本超过容量");
+        view.Write(0,0);view.WriteArray(4,bytes,0,count);Thread.MemoryBarrier();view.Write(0,count);
     }
     // Only the recorder's single reader reuses a verified packet between hardware refreshes.
     internal sealed class Reader {

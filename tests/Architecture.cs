@@ -1,0 +1,94 @@
+﻿using System;
+using System.Linq;
+using System.Diagnostics;
+using System.Windows.Forms;
+using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
+
+internal static class Architecture {
+    [DllImport("user32")] static extern IntPtr CreatePopupMenu();
+    [DllImport("user32")] static extern bool DestroyMenu(IntPtr menu);
+    [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool AppendMenu(IntPtr menu,uint flags,UIntPtr id,string text);
+    static long Private(){using(var p=Process.GetCurrentProcess())return p.PrivateMemorySize64;}
+    static void Combined(){
+        var pc=new LibreHardwareMonitor.Hardware.Computer{IsGpuEnabled=true};
+        try{
+            long init=Private();
+            pc.Open();var reading=SensorService.Capture(pc);
+            long before=Private();
+            var values=new System.Collections.Generic.Dictionary<string,double>();
+            Hardware.Sample(values);
+            long after=Private();
+            Console.WriteLine("GPU monitor delta "+(before-init)+" keys "+reading.metrics.Count+" NVML additional "+(after-before)+" GPU keys "+values.Keys.Count(k=>k.StartsWith("GPU ")));
+            foreach(var h in pc.Hardware)Console.WriteLine(h.HardwareType);
+        }finally{pc.Close();}
+    }
+    internal static void Run(string mode){
+        Private();long initial=Private();
+        if(mode.StartsWith("server-")){
+            using(var stop=new System.Threading.ManualResetEvent(false))
+            using(var ready=new System.Threading.ManualResetEvent(false))
+            using(var id=System.Security.Principal.WindowsIdentity.GetCurrent()){
+                int calls=0;
+                var worker=new System.Threading.Thread(()=>GraphicsChannel.Serve(mode.Substring(7),stop,ready,id.User,id.User,data=>{
+                    Hardware.Nvidia.Read(data);calls++;
+                })){IsBackground=true};
+                worker.Start();
+                if(!ready.WaitOne(5000))throw new TimeoutException();
+                var clock=Stopwatch.StartNew();
+                while(System.Threading.Volatile.Read(ref calls)<12 && clock.ElapsedMilliseconds<25000)System.Threading.Thread.Sleep(200);
+                stop.Set();worker.Join(3000);
+                if(calls!=12)throw new Exception("Unexpected request count "+calls);
+            }
+        }else if(mode.StartsWith("client-")){
+            var data=new System.Collections.Generic.Dictionary<string,double>();
+            for(int i=0;i<12;i++){
+                data.Clear();
+                var timer=Stopwatch.StartNew();
+                if(!GraphicsChannel.Read(mode.Substring(7),data))throw new Exception("Missing response");
+                Console.WriteLine("Remote keys "+data.Count+" ms "+timer.Elapsed.TotalMilliseconds);
+                System.Threading.Thread.Sleep(1000);
+            }
+            Console.WriteLine("Remote client delta "+(Private()-initial));
+        }else if(mode=="native"){
+            var menu=CreatePopupMenu();
+            try{
+                for(uint i=1;i<=6;i++)if(!AppendMenu(menu,0,(UIntPtr)i,"WhereError"))throw new Exception();
+                Console.WriteLine("Native menu delta "+(Private()-initial));
+            }finally{DestroyMenu(menu);}
+        }else if(mode=="managed"){
+            using(var menu=new ContextMenuStrip()){
+                for(int i=0;i<6;i++)menu.Items.Add("WhereError");
+                Console.WriteLine("Managed menu delta "+(Private()-initial));
+            }
+        }else if(mode=="combined"){
+            Combined();
+        }else if(mode=="driver"){
+            var values=new System.Collections.Generic.Dictionary<string,double>();
+            Hardware.Sample(values);
+            long after=Private();
+            var watch=new Stopwatch();
+            var readings=new double[12];
+            for(int i=0;i<readings.Length;i++){
+                System.Threading.Thread.Sleep(1000);
+                values.Clear();watch.Restart();Hardware.Sample(values);watch.Stop();
+                readings[i]=watch.Elapsed.TotalMilliseconds;
+            }
+            Array.Sort(readings);
+            Console.WriteLine("Recorder sensor delta "+(after-initial)+" GPU keys "+values.Keys.Count(k=>k.StartsWith("GPU "))+
+                " call ms median "+((readings[5]+readings[6])/2)+" max "+readings.Last());
+        }else{
+            var sample=new Sample{metrics=Enumerable.Range(0,160).ToDictionary(i=>"gpu "+i,i=>i*.5),
+                traffic=new TrafficWindow{scene=new FrameScene{intervalsUs=new[]{600,6500,8400},slowUs=Enumerable.Range(16000,12).ToArray()}}};
+            var getter=typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread",Type.EmptyTypes);
+            var bytes=(Func<long>)Delegate.CreateDelegate(typeof(Func<long>),getter);
+            var js=new JavaScriptSerializer();
+            var saved=js.Serialize(sample.traffic);
+            foreach(bool cache in new[]{false,true}){
+                long start=bytes();
+                for(int i=0;i<200;i++)if((cache && i%6!=0?saved:js.Serialize(sample.traffic))!=saved)throw new Exception();
+                Console.WriteLine("Traffic cache "+cache+" allocation per tick "+(bytes()-start)/200);
+            }
+        }
+    }
+}

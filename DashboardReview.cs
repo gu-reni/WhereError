@@ -6,6 +6,12 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed partial class Dashboard {
+    sealed class ReviewGraph : Panel {
+        internal ReviewGraph(){DoubleBuffered=true;SetStyle(ControlStyles.Selectable,true);}
+        protected override bool IsInputKey(Keys key){
+            return (key&Keys.KeyCode)==Keys.Left || (key&Keys.KeyCode)==Keys.Right || (key&Keys.KeyCode)==Keys.Enter || base.IsInputKey(key);
+        }
+    }
     Form ReviewShell(string title){
         return new Form{Text=title+" · WhereError",Size=new Size(990,738),MinimumSize=new Size(835,630),Font=Font,Icon=Icon,
             Padding=new Padding(22),AutoScaleMode=AutoScaleMode.Dpi,AutoScaleDimensions=new SizeF(96,96),
@@ -13,6 +19,7 @@ internal sealed partial class Dashboard {
     }
     internal Form RecapWindow(string root,ProblemFact f,bool live,Recap preview=null){
         var t=Theme;var view=ReviewShell("故障复盘");
+        view.Size=new Size(1080,Math.Min(800,Screen.FromControl(this).WorkingArea.Height));
         var data=preview??new Recap(f);
         var title=UiTheme.Type(21,true);var label=UiTheme.Type(14,true);
         view.Disposed+=(o,e)=>{title.Dispose();label.Dispose();};
@@ -21,9 +28,9 @@ internal sealed partial class Dashboard {
             Dock=DockStyle.Top,Height=35,AutoEllipsis=true,ForeColor=t.TextMuted};
         var card=new RoundedPanel{Dock=DockStyle.Top,Height=236,BackColor=t.Surface,Edge=t.Border,Padding=new Padding(18,12,18,10)};
         var cursor=new Label{Dock=DockStyle.Bottom,Height=28,TextAlign=ContentAlignment.MiddleCenter,ForeColor=t.TextMuted,Text="正在读取现场…"};
-        var graph=new Panel{Dock=DockStyle.Fill,BackColor=t.Surface,AccessibleName="前后 60 秒负载曲线"};
-        var chartTitle=new Label{Dock=DockStyle.Top,Font=label,Height=29,Text="故障前后   /   资源峰值",ForeColor=t.TextPrimary};
-        bool ready=false;
+        var graph=new ReviewGraph{TabStop=true,Dock=DockStyle.Fill,BackColor=t.Surface,AccessibleName="事发前五分钟至后一分钟。左右键移动，回车回到故障点"};
+        var chartTitle=new Label{Dock=DockStyle.Top,Font=label,Height=29,Text="现场回放     /     峰值对照",ForeColor=t.TextPrimary};
+        bool ready=false;double selected=0;
         graph.Paint+=(o,e)=>{
             if(!ready)return;
             var g=e.Graphics;int w=graph.Width,h=graph.Height;
@@ -32,29 +39,46 @@ internal sealed partial class Dashboard {
                 g.DrawString("CPU    "+data.Compare(Recap.Cpu),label,cpu,0,0);
                 g.DrawString("内存提交率    "+data.Compare(Recap.Memory),label,mem,w*.55f,0);
                 data.Plot(g,new Rectangle(4,30,w-8,h-57),t.Border,t.AccentTeal,t.AccentBlue,t.Warn);
-                g.DrawString("−60 s",Font,muted,0,h-24);g.DrawString("故障点",Font,muted,w/2-22,h-24);g.DrawString("+60 s",Font,muted,w-54,h-24);
+                for(int i=0;i<5;i++)g.DrawString("−"+(5-i)+" min",Font,muted,i*(w-8)/6,h-24);
+                g.DrawString("故障点",Font,muted,5*(w-8)/6-18,h-24);
+                if(selected!=0 || graph.Focused)using(var pen=new Pen(t.TextMuted)){
+                    int x=4+(int)((w-8)*(selected+300)/360);
+                    g.DrawLine(pen,x,30,x,h-27);
+                }g.DrawString("+60 s",Font,muted,w-54,h-24);
             }
         };
         graph.Resize+=(o,e)=>graph.Invalidate();
         string hint="";
-        graph.MouseMove+=(o,e)=>{
+        Action<double> seek=position=>{
             if(!ready || data.points.Count==0)return;
-            double seconds=120.0*(e.X-4)/Math.Max(1,graph.Width-8)-60;
+            double seconds=selected=Math.Max(-300,Math.Min(60,position));graph.Invalidate();
             var s=data.points.OrderBy(x=>Math.Abs((x.utc-f.occurred)/1e7-seconds)).First();
             double offset=(s.utc-f.occurred)/1e7;
             Func<string,string> value=key=>{var n=Recap.Value(s,key);return n.HasValue?n.Value.ToString("0.##")+"%":"—";};
-            cursor.Text=Math.Abs(offset-seconds)>4?"此处没有可用样本":offset.ToString("+0.0;-0.0;0")+" 秒     CPU  "+value(Recap.Cpu)+"     内存提交率  "+value(Recap.Memory)+"     DPC  "+value(Recap.Dpc)+"     ISR  "+value(Recap.Isr);
+            var gpu=EvidenceReview.Gpu(s);cursor.Text=Math.Abs(offset-seconds)>4?"此处没有可用样本":offset.ToString("+0.0;-0.0;0")+" 秒     CPU  "+value(Recap.Cpu)+"     内存提交率  "+value(Recap.Memory)+"     GPU  "+(gpu.HasValue?gpu.Value.ToString("0.#")+"%":"—")+"     DPC  "+value(Recap.Dpc)+"     ISR  "+value(Recap.Isr);
         };
-        graph.MouseLeave+=(o,e)=>cursor.Text=hint;
+        graph.MouseMove+=(o,e)=>seek(360.0*(e.X-4)/Math.Max(1,graph.Width-8)-300);
+        graph.MouseDown+=(o,e)=>graph.Focus();
+        graph.KeyDown+=(o,e)=>{
+            if(e.KeyCode==Keys.Left || e.KeyCode==Keys.Right || e.KeyCode==Keys.Enter){
+                seek(e.KeyCode==Keys.Enter?0:selected+(e.KeyCode==Keys.Left?-1:1)*(e.Shift?10:1));e.Handled=true;
+            }
+        };
+        graph.GotFocus+=(o,e)=>seek(selected);
+        graph.MouseLeave+=(o,e)=>{if(!graph.Focused){selected=0;graph.Invalidate();cursor.Text=hint;}};
         card.Controls.AddRange(new Control[]{graph,cursor,chartTitle});
         var sheet=Grid(2);sheet.AutoSize=false;sheet.Padding=new Padding(0,12,0,0);
         sheet.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,40));sheet.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,60));
         sheet.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        var next=new ReportReader(t,"建议先做",f.Next+"\r\n\r\n记录依据\r\n"+f.source+"\r\n"+f.gap);
-        next.Dock=DockStyle.Fill;next.Margin=new Padding(0,0,7,0);sheet.Controls.Add(next,0,0);
+        var left=new RoundedPanel{Dock=DockStyle.Fill,Margin=new Padding(0,0,7,0),BackColor=t.Surface,Edge=t.Border,Padding=new Padding(16)};
+        var choose=Choice();choose.BackColor=t.SurfaceSub;choose.ForeColor=t.TextPrimary;choose.FlatStyle=FlatStyle.Flat;choose.Dock=DockStyle.Top;choose.Name="clue";choose.AccessibleName="按线索强度排序";choose.DropDownWidth=420;
+        var explain=OutputBox();explain.TabStop=false;explain.BackColor=t.Surface;explain.ForeColor=t.TextSecondary;
+        var body=new Panel{Dock=DockStyle.Fill,Padding=new Padding(0,12,0,0)};body.Controls.Add(explain);
+        left.Controls.AddRange(new Control[]{body,choose,new Label{Dock=DockStyle.Top,Text="排查顺序   /   关联不代表因果",Font=label,Height=32,ForeColor=t.AccentTeal}});
+        sheet.Controls.Add(left,0,0);
         var details=OutputBox();details.BackColor=t.Surface;details.ForeColor=t.TextSecondary;details.Name="recapDetails";
         var right=new RoundedPanel{Dock=DockStyle.Fill,Margin=new Padding(7,0,0,0),BackColor=t.Surface,Edge=t.Border,Padding=new Padding(16)};
-        right.Controls.Add(details);right.Controls.Add(new Label{Dock=DockStyle.Top,Text="驱动、硬件与电源事件",Height=32,Font=label});sheet.Controls.Add(right,1,0);
+        right.Controls.Add(details);right.Controls.Add(new Label{Dock=DockStyle.Top,Text="设备稳定性   /   温度、驱动与供电",Height=32,Font=label});sheet.Controls.Add(right,1,0);
         var bar=Toolbar();bar.Dock=DockStyle.Bottom;bar.Padding=new Padding(0,12,0,0);
         Action<bool> save=html=>{
             using(var dialog=new SaveFileDialog{FileName="WhereError-匿名复盘",DefaultExt=html?"html":"png",Filter=html?"离线页面|*.html":"PNG 图片|*.png"}){
@@ -74,16 +98,25 @@ internal sealed partial class Dashboard {
             }catch(Exception){if(!view.IsDisposed){details.Text="未能读取小转储，请检查访问权限和调试组件。\r\n"+details.Text;mini.Enabled=true;}}
         };
         bar.Controls.AddRange(new Control[]{export,Command("保存匿名长图",()=>save(false)),mini,
-            new Label{AutoSize=true,Margin=new Padding(6,9,0,0),ForeColor=t.TextMuted,Text="仅导出类别、相对时间、指标与通用建议"}});
+            Command("离线手册",()=>{using(var guide=Handbook(f))guide.ShowDialog(view);}),Command("记录依据",()=>MessageBox.Show(view,f.source+"\r\n"+f.gap+"\r\n"+f.Next,"记录依据"))});
         bar.Enabled=false;
         view.Controls.AddRange(new Control[]{sheet,card,intro,top,bar});
         view.Shown+=async(o,e)=>{
             try{
                 if(preview==null)await Task.Run(()=>data.Load(root,live));
                 if(view.IsDisposed)return;
-                ready=true;details.Text=data.Summary();mini.Visible=data.dump!=null;
-                hint=data.points.Count==0?"未保留该时段的采样，横线表示缺失。":data.points.Count+" 个采样点    ·    移动鼠标查看读数    ·    峰值按故障前 → 故障后排列";
+                var clues=EvidenceReview.Rank(data);
+                choose.SelectedIndexChanged+=(a,b)=>{if(choose.SelectedIndex>=0)explain.Text=clues[choose.SelectedIndex].Body;};
+                foreach(var clue in clues)choose.Items.Add(clue.Caption);
+                choose.SelectedIndex=0;choose.TabIndex=0;graph.TabIndex=0;
+                ready=true;details.Text=EvidenceReview.Devices(data);mini.Visible=data.dump!=null;
+                hint=data.points.Count==0?"未保留该时段的采样，横线表示缺失。":data.points.Count+" 个采样点    ·    移动鼠标或用左右键查看读数    ·    峰值按故障前 → 故障后排列";
                 cursor.Text=hint;graph.Invalidate();bar.Enabled=true;
+                view.ActiveControl=choose;
+                if(live && preview==null){
+                    var power=await Task.Run(()=>EvidenceReview.Power());
+                    if(!view.IsDisposed)details.Text+="\r\n\r\n当前设备   /   非历史状态\r\n"+power;
+                }
             }catch(Exception){if(!view.IsDisposed)cursor.Text="现场读取不完整，无法生成复盘。";}
         };
         FadeIn(view);return view;
