@@ -36,6 +36,15 @@ internal sealed partial class Dashboard {
             var index=new RecentProblems(root);index.Load(root,64,false);
             var f=index.Groups(false).First()[0];
             using(var page=new Dashboard(false,true)){
+                if(Path.GetFileName(output)=="v3.7"){
+                    var clinic=Review37Replay.Demo();
+                    foreach(int i in new[]{0,2}){
+                        page.Theme=i==0?UiTheme.LightMode:UiTheme.DarkMode;
+                        var window=page.ClinicWindow(clinic,i);window.Owner=page;
+                        ExampleShot(window,output,i==0?"profile":"hardware",()=>window.Controls.Find("dailyChart",true).Single().Visible);
+                    }
+                    return;
+                }
                 if(Path.GetFileName(output)=="v3.5" || Path.GetFileName(output)=="v3.6"){
                     var day=start.ToLocalTime().Date;
                     var sample=InsightsReplay.Demo(day);

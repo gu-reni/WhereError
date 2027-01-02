@@ -47,8 +47,12 @@ internal sealed partial class Dashboard {
         var check=new NavButton{Text="电脑体检",Name="openCheck",Glyph=UiIcon.Health,Bounds=new Rectangle(0,425,204,37)};
         check.Click+=(o,e)=>{using(var win=CheckWindow()){FadeIn(win);win.ShowDialog(this);}};
         rail.Controls.Add(check);
+        var clinic=new NavButton{Text="应用档案与复测",Name="openClinic",Glyph=UiIcon.Search,Bounds=new Rectangle(0,465,204,37)};
+        clinic.Click+=(o,e)=>OpenClinic();rail.Controls.Add(clinic);
         var foot=new Panel{Height=170,Dock=DockStyle.Bottom};
         rail.Controls.Add(foot);
+        Action positionClinic=()=>clinic.Visible=foot.Top>=clinic.Bottom;
+        foot.LocationChanged+=(o,e)=>positionClinic();positionClinic();
         foot.Controls.Add(new Panel{Height=1,Dock=DockStyle.Top,Name="divider"});
         serviceCard.Bounds=new Rectangle(12,14,180,62);
         serviceDot.Bounds=new Rectangle(12,16,9,9);

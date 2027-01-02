@@ -115,6 +115,7 @@ internal sealed partial class Dashboard {
         captionMute();mute.Click+=(s,e)=>{if(preview==null)try{RiskReview.Toggle(Tracking.Folder);captionMute();RiskCaption();}
             catch(Exception){pane.Text="提醒设置未保存，请检查本地文件访问权限。";}};
         bottom.Controls.AddRange(new Control[]{pick,open,mute,Command("重新检查",load,true)});
+        if(preview==null)bar.Controls.Add(Command("应用档案与复测",()=>OpenClinic()));
         win.Controls.AddRange(new Control[]{pane,bottom,bar,title});
         win.Shown+=(s,e)=>load();return win;
     }

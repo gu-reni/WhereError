@@ -84,13 +84,13 @@ internal sealed class AppUsage {
             using(var reader=new StreamReader(file)){
                 string line;
                 while((line=reader.ReadLine())!=null){
-                    if(!line.StartsWith(prefix,StringComparison.Ordinal))continue;
+                    if(identity!=null && !line.StartsWith(prefix,StringComparison.Ordinal))continue;
                     var c=line.Split('\t');long born,from,to;Version version;
-                    if(c.Length!=5 || !Version.TryParse(c[1],out version) || !long.TryParse(c[2],out born) ||
+                    if(c.Length!=5 || (identity==null && (c[0].Length!=64 || !c[0].All(Uri.IsHexDigit))) || !Version.TryParse(c[1],out version) || !long.TryParse(c[2],out born) ||
                         !long.TryParse(c[3],out from) || !long.TryParse(c[4],out to) || born<=0 || born>from ||
                         from<last || to>now || to-from<2*Second || to-from>6*Second)continue;
                     last=to;
-                    yield return new Entry{identity=identity,version=c[1],born=born,from=from,to=to};
+                    yield return new Entry{identity=c[0],version=c[1],born=born,from=from,to=to};
                 }
             }
         }

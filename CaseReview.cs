@@ -50,7 +50,7 @@ internal static class CaseReview {
             var first=current.points.Where(s=>s.utc>=current.target.occurred-15e7 && s.utc<=current.target.occurred && rule.Item1(s)>=rule.Item2).OrderBy(s=>s.utc).FirstOrDefault();
             if(first!=null)clue.why+="\r\n该时段首次观测于故障前 "+((current.target.occurred-first.utc)/1e7).ToString("0.#")+" 秒。";
         }
-        return clues.OrderByDescending(c=>c.rank).ToArray();
+        return SceneSignals.Correlate(current).Concat(clues).OrderByDescending(c=>c.rank).ToArray();
     }
     internal static EvidenceReview.Clue[] Load(string root,Recap current,ProblemFact[] earlier){
         var records=new List<Recap>();

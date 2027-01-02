@@ -167,6 +167,7 @@ internal static class ProcessTraffic {
     static double Gap(List<long> stamps,int i){return (stamps[i+1]-stamps[i])/10000.0;}
     // Each frame worker reuses at most 16 KiB. Never sort stale entries from larger windows.
     [ThreadStatic] static double[] intervals;
+    [ThreadStatic] static List<long> foregroundBuffer;
     internal static string FrameEvidence(List<long> stamps,bool focused,out long start,out long end,out string reason,out IntervalStats stats){
         stats=new IntervalStats();
         reason=null;start=end=0;
@@ -234,6 +235,10 @@ internal static class ProcessTraffic {
         bool capped=false;
         var dxgi=new Guid("ca11c036-0102-4a2d-a6ad-f03cfed5d3c9");
         var chains=new Dictionary<ChainKey,List<long>>();
+        // The worker lends exactly one list to the ETW reader. Trace joins it before reuse.
+        var spare=foregroundBuffer;foregroundBuffer=null;
+        if(spare!=null)spare.Clear();
+        List<long> primary=null;
         // Ignore compositor presents which cannot belong to a tracked application.
         var compositors=new HashSet<int>();
         if(initialCounts!=null)foreach(var row in initialCounts)
@@ -248,12 +253,16 @@ internal static class ProcessTraffic {
             List<long> times;
             if(!chains.TryGetValue(key,out times)){
                 if(chains.Count>=128){capped=true;return;}
-                chains[key]=times=new List<long>(haveFocus && r.pid==initial.Item1?512:32);
+                if(primary==null && haveFocus && r.pid==initial.Item1)
+                    primary=times=spare??new List<long>(512);
+                else times=new List<long>(32);
+                chains[key]=times;
             }
             if(times.Count<8192)times.Add(r.timestamp);else capped=true;
         };
         var window=new TrafficWindow();
         Trace(stop,"WhereError.FrameRates",dxgi,2,4000,receive,window);
+        if(primary!=null && primary.Capacity<=2048)foregroundBuffer=primary;
         scene.from=window.start;scene.to=window.end;
         var finalCounts=initialCounts!=null?ProcessComparison.Snapshot(initialCounts):null;counterClock.Stop();
         var paging=haveFocus || desktop!=null?probe.End():null;

@@ -7,7 +7,7 @@ switch($Mode){
     Native {
         $dll=Join-Path $env:TEMP ("WE.Native."+[guid]::NewGuid()+".dll")
         try{
-            gcc -shared -O2 -s -static-libgcc tests/NativeTray.c -o $dll -luser32 -lshell32 -lpsapi
+            gcc -shared -O2 -s -static-libgcc tests/NativeTray.c -o $dll -luser32 -lshell32 -lpsapi -ladvapi32
             if($LASTEXITCODE){throw 'gcc failed'}
             1..$Rounds|ForEach-Object {
                 python -c 'import ctypes,sys;sys.exit(ctypes.WinDLL(sys.argv[1]).measure())' $dll

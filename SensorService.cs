@@ -142,8 +142,11 @@ internal sealed class SensorService : ServiceBase {
         }
         foreach(var sub in hardware.SubHardware)ReadHardware(sub,metrics);
     }
-    internal static Sample Capture(Computer computer){
-        var metrics=new Dictionary<string,double>(sensorKeys==null?160:sensorKeys.Count);var errors=new List<string>();
+    internal static Sample Capture(Computer computer){return CaptureInto(computer,new Dictionary<string,double>(sensorKeys==null?160:sensorKeys.Count));}
+    // Publisher writes synchronously. Never hand this mutable dictionary to a consumer.
+    readonly Dictionary<string,double> outgoing=new Dictionary<string,double>(192);
+    static Sample CaptureInto(Computer computer,Dictionary<string,double> metrics){
+        metrics.Clear();var errors=new List<string>();
         foreach(var hardware in computer.Hardware){
             try{ReadHardware(hardware,metrics);}catch(Exception e){errors.Add(hardware.Name+" · "+e.Message);}
         }
@@ -155,10 +158,7 @@ internal sealed class SensorService : ServiceBase {
         if(Hardware.Nvidia.Available)captured.WaitOne(350);
         Hardware.Nvidia.Read(values);
     }
-    Sample CaptureShared(Computer pc){
-        captured.Reset();
-        try{return Capture(pc);}finally{captured.Set();}
-    }
+
     void Publish(){
         try{
             var acl=new MemoryMappedFileSecurity();
@@ -171,17 +171,23 @@ internal sealed class SensorService : ServiceBase {
                     try{
                         computer=Open();sensorKeys=null;
                         do{
-                            var sample=CaptureShared(computer);sample.traffic=lastTraffic;sample.driveStatus=driveStatus;
-                            foreach(var pair in sample.metrics)if(pair.Key.EndsWith(" | CPU Total Load",StringComparison.OrdinalIgnoreCase)){
-                                Volatile.Write(ref cpuLoad,pair.Value);Interlocked.Exchange(ref cpuAt,sample.utc);break;
-                            }
-                            bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
-                            var scene=sample.traffic==null?null:sample.traffic.scene;
-                            bool tracing=AutoMonitor.Active(scene,sample.utc) && scene.automatic==Reproduction.Mode;
-                            if(deep || AutoMonitor.Active(scene,sample.utc))Hardware.Interrupts(sample.metrics);
-                            else Hardware.ResetInterrupts();
-                            Write(view,sample);
-                            int interval=deep || tracing?2000:!AutoMonitor.Active(scene,sample.utc)?5000:scene.automatic==AutoMonitor.Burst?2000:3000;
+                            // Release waiting graphics clients only after publishing the complete packet.
+                            // Otherwise matched five-second cadences can keep hitting the zero length marker.
+                            int interval;
+                            captured.Reset();
+                            try{
+                                var sample=CaptureInto(computer,outgoing);sample.traffic=lastTraffic;sample.driveStatus=driveStatus;
+                                foreach(var pair in sample.metrics)if(pair.Key.EndsWith(" | CPU Total Load",StringComparison.OrdinalIgnoreCase)){
+                                    Volatile.Write(ref cpuLoad,pair.Value);Interlocked.Exchange(ref cpuAt,sample.utc);break;
+                                }
+                                bool deep=Tracking.DeepUntil()>DateTime.UtcNow;
+                                var scene=sample.traffic==null?null:sample.traffic.scene;
+                                bool tracing=AutoMonitor.Active(scene,sample.utc) && scene.automatic==Reproduction.Mode;
+                                if(deep || AutoMonitor.Active(scene,sample.utc))Hardware.Interrupts(sample.metrics);
+                                else Hardware.ResetInterrupts();
+                                Write(view,sample);
+                                interval=deep || tracing?2000:!AutoMonitor.Active(scene,sample.utc)?5000:scene.automatic==AutoMonitor.Burst?2000:3000;
+                            }finally{captured.Set();}
                             if(stop.WaitOne(interval))break;
                         }while(true);
                     }catch(Exception e){
@@ -261,7 +267,14 @@ internal sealed class SensorService : ServiceBase {
     static readonly Reader latest=new Reader();
     internal static Sample Latest(){
         using(var map=MemoryMappedFile.OpenExisting(Channel,MemoryMappedFileRights.Read))
-        using(var view=map.CreateViewAccessor(0,0,MemoryMappedFileAccess.Read))return Read(view,latest);
+        using(var view=map.CreateViewAccessor(0,0,MemoryMappedFileAccess.Read))return ReadPublished(view,latest);
+    }
+    internal static Sample ReadPublished(MemoryMappedViewAccessor view,Reader reader){
+        var value=Read(view,reader);
+        if(value!=null)return value;
+        // A single bounded retry for an overlapping write. Both reads require a valid digest.
+        Thread.Sleep(8);
+        return Read(view,reader);
     }
     internal static Sample Read(MemoryMappedViewAccessor view,Reader reader=null){
             int count=view.ReadInt32(0);

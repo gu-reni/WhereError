@@ -14,9 +14,9 @@ if(!$TestHandshake){
     }
     if(!(Test-Path -LiteralPath $installed -PathType Leaf)){throw 'Existing installation required'}
 }
-function Measure-WhereErrorStage([string]$Label,[int]$Rounds){
+function Measure-WhereErrorStage([string]$Label,[int]$Rounds,[int]$Frames=1200){
     Write-Output "120 Hz stage $Label"
-    $vars=@{WE_LIGHT_ONLY='1';WE_FRAMES='1200';WE_CLOCKS='1';WE_HZ='120';WE_ROUNDS=[string]$Rounds}
+    $vars=@{WE_LIGHT_ONLY='1';WE_FRAMES=[string]$Frames;WE_CLOCKS='1';WE_HZ='120';WE_ROUNDS=[string]$Rounds}
     $old=@{}
     try{
         foreach($k in $vars.Keys){$old[$k]=[Environment]::GetEnvironmentVariable($k);[Environment]::SetEnvironmentVariable($k,$vars[$k])}
@@ -24,6 +24,8 @@ function Measure-WhereErrorStage([string]$Label,[int]$Rounds){
         if($LASTEXITCODE){throw '120 Hz benchmark failed'}
     }finally{foreach($k in $old.Keys){[Environment]::SetEnvironmentVariable($k,$old[$k])}}
 }
+# Exercise rendering, telemetry parsing and formatting before UAC or a service stop.
+if($ProbeStages -or $Measure120Hz){Measure-WhereErrorStage 'preflight (excluded)' 1 120}
 $worker={
     param($key,$exe,$installed,$test,$stages)
     $ErrorActionPreference='Stop'

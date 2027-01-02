@@ -31,6 +31,10 @@ internal sealed partial class Dashboard {
         var graph=new ReviewGraph{TabStop=true,Dock=DockStyle.Fill,BackColor=t.Surface,AccessibleName="事发前五分钟至后一分钟。左右键移动，回车回到故障点"};
         var chartTitle=new Label{Dock=DockStyle.Top,Font=label,Height=29,Text="现场回放     /     峰值对照",ForeColor=t.TextPrimary};
         bool ready=false,zoom=false;double selected=0;
+        var moments=Choice("时间轴 · 选择现场事件");moments.Name="sceneMoments";moments.DropDownWidth=485;
+        moments.Width=280;moments.Dock=DockStyle.Right;
+        var strip=new Panel{Dock=DockStyle.Top,Height=36};
+        chartTitle.Dock=DockStyle.Fill;strip.Controls.Add(chartTitle);strip.Controls.Add(moments);
         graph.Paint+=(o,e)=>{
             if(!ready)return;
             var g=e.Graphics;int w=graph.Width,h=graph.Height;
@@ -39,6 +43,11 @@ internal sealed partial class Dashboard {
                 g.DrawString("CPU    "+data.Compare(Recap.Cpu),label,cpu,0,0);
                 g.DrawString("内存提交率    "+data.Compare(Recap.Memory),label,mem,w*.55f,0);
                 data.Plot(g,new Rectangle(4,30,w-8,h-57),t.Border,t.AccentTeal,t.AccentBlue,t.Warn,zoom);
+                using(var dot=new SolidBrush(t.Warn))foreach(var mark in moments.Items.OfType<SceneSignals.Mark>()){
+                    if(zoom && mark.seconds< -60)continue;
+                    float x=4+(float)((w-8)*(mark.seconds+(zoom?60:300))/(zoom?120:360));
+                    g.FillEllipse(dot,x-3,h-33,6,6);
+                }
                 if(zoom)g.DrawString("−60 s",Font,muted,0,h-24);
                 else for(int i=0;i<5;i++)g.DrawString("−"+(5-i)+" min",Font,muted,i*(w-8)/6,h-24);
                 g.DrawString("故障点",Font,muted,(zoom?(w-8)/2:5*(w-8)/6)-18,h-24);
@@ -51,7 +60,8 @@ internal sealed partial class Dashboard {
         graph.Resize+=(o,e)=>graph.Invalidate();
         string hint="";
         Action<double> seek=position=>{
-            if(!ready || data.points.Count==0)return;
+            if(!ready)return;
+            if(data.points.Count==0){selected=position;graph.Invalidate();return;}
             double seconds=selected=Math.Max(zoom?-60:-300,Math.Min(60,position));graph.Invalidate();
             var s=data.points.OrderBy(x=>Math.Abs((x.utc-f.occurred)/1e7-seconds)).First();
             double offset=(s.utc-f.occurred)/1e7;
@@ -67,7 +77,7 @@ internal sealed partial class Dashboard {
         };
         graph.GotFocus+=(o,e)=>seek(selected);
         graph.MouseLeave+=(o,e)=>{if(!graph.Focused){selected=0;graph.Invalidate();cursor.Text=hint;}};
-        card.Controls.AddRange(new Control[]{graph,cursor,chartTitle});
+        card.Controls.AddRange(new Control[]{graph,cursor,strip});
         var sheet=Grid(2);sheet.AutoSize=false;sheet.Padding=new Padding(0,12,0,0);
         sheet.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,40));sheet.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,60));
         sheet.RowStyles.Add(new RowStyle(SizeType.Percent,100));
@@ -99,6 +109,12 @@ internal sealed partial class Dashboard {
             }catch(Exception){if(!view.IsDisposed){details.Text="未能读取小转储，请检查访问权限和调试组件。\r\n"+details.Text;mini.Enabled=true;}}
         };
         var zoomButton=Command("聚焦前后 60 秒",()=>{});
+        moments.SelectedIndexChanged+=(o,e)=>{
+            var mark=moments.SelectedItem as SceneSignals.Mark;
+            if(mark==null)return;
+            if(mark.seconds< -60 && zoom){zoom=false;zoomButton.Text="聚焦前后 60 秒";}
+            seek(mark.seconds);graph.Focus();
+        };
         zoomButton.Name="zoomReview";
         zoomButton.Click+=(o,e)=>{zoom=!zoom;zoomButton.Text=zoom?"回到六分钟":"聚焦前后 60 秒";seek(0);graph.Invalidate();};
         bar.Controls.AddRange(new Control[]{zoomButton,export,Command("保存匿名长图",()=>save(false)),mini,
@@ -114,6 +130,7 @@ internal sealed partial class Dashboard {
                 choose.SelectedIndexChanged+=(a,b)=>{if(choose.SelectedIndex>=0)explain.Text=clues[choose.SelectedIndex].Body;};
                 foreach(var clue in clues)choose.Items.Add(clue.Caption);
                 choose.SelectedIndex=0;choose.TabIndex=0;graph.TabIndex=0;
+                foreach(var item in SceneSignals.Timeline(data))moments.Items.Add(item);
                 ready=true;details.Text=EvidenceReview.Devices(data);mini.Visible=data.dump!=null;
                 hint=data.points.Count==0?"未保留该时段的采样，横线表示缺失。":data.points.Count+" 个采样点    ·    移动鼠标或用左右键查看读数    ·    峰值按故障前 → 故障后排列";
                 cursor.Text=hint;graph.Invalidate();bar.Enabled=true;

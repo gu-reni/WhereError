@@ -17,6 +17,7 @@ def correlate(blocks, gpu, timings):
         return
     samples = {}
     journal = set()
+    refreshes = set()
     for log in sorted(folders.glob("*/*.log"),key=lambda p:p.stat().st_mtime,reverse=True)[:4]:
         with log.open("rb") as stream:
             for line in stream:
@@ -30,6 +31,7 @@ def correlate(blocks, gpu, timings):
                 at = record.get("sensorUtc",0)/1e7-62135596800
                 if not blocks[0][0] <= at <= blocks[-1][1]:
                     continue
+                refreshes.add(at)
                 metrics = record.get("metrics") or {}
                 clock = [v for k,v in metrics.items() if k.startswith(gpu+" | ") and k.endswith(" | GPU Core Clock")]
                 if len(clock)==1:
@@ -38,6 +40,19 @@ def correlate(blocks, gpu, timings):
     for label,rows in zip(("light","heavy"),timings):
         if not rows or not journal:
             continue
+        # Sensor timestamps are taken after the device reads. Never count a frame twice.
+        buckets = {"hardware": [], "journal-only": [], "neither": []}
+        for ts,cost in rows:
+            if any(-.300 <= ts-end <= .017 for end in refreshes):
+                buckets["hardware"].append(cost)
+            elif any(-.300 <= ts-end <= .017 for end in journal):
+                buckets["journal-only"].append(cost)
+            else:
+                buckets["neither"].append(cost)
+        for kind,values in buckets.items():
+            if len(values)>=100:
+                print(label,kind,len(values),"P99 %.3f ms"%sorted(values)[math.ceil(.99*len(values))-1],
+                      "above 8.33 ms",sum(ms>1000/120 for ms in values))
         near,other = [],[]
         for ts,cost in rows:
             group = near if any(-.300 <= ts-end <= .017 for end in journal) else other
@@ -48,7 +63,18 @@ def correlate(blocks, gpu, timings):
                       (statistics.median(group),sorted(group)[math.ceil(.99*len(group))-1]))
     for begin,end,hz,idx,median in blocks:
         clocks = [v for t,v in sorted(samples.items()) if begin<=t<=end]
-        print("telemetry",hz,("light","heavy")[idx],"p50 %.3f"%median,"core MHz",clocks)
+        state = "unknown" if len(clocks)<2 else ("mixed" if min(clocks)!=max(clocks) else "sampled-stable")
+        print("telemetry",hz,("light","heavy")[idx],"p50 %.3f"%median,"core MHz",clocks,state)
+        block = [(ts,ms) for ts,ms in timings[idx] if begin<=ts<=end]
+        costs = sorted(ms for _,ms in block)
+        tail = costs[-math.ceil(.01*len(costs)):]
+        print("draw+wait worst 1%% mean %.3f ms, over budget %d/%d" %
+              (statistics.mean(tail),sum(ms>1000/hz for ms in costs),len(costs)))
+        if journal:
+            for near in (True,False):
+                values=sorted(ms for ts,ms in block if any(-.300<=ts-t<=.017 for t in journal)==near)
+                if len(values)>=100:
+                    print("journal", "near" if near else "outside",len(values),"P99 %.3f ms"%values[math.ceil(.99*len(values))-1])
 
 gl, user, gdi = c.windll.opengl32, c.windll.user32, c.windll.gdi32
 ptr = c.c_void_p

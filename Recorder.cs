@@ -34,15 +34,22 @@ internal static class Recorder {
     internal static readonly ManualResetEvent Shutdown=new ManualResetEvent(false);
     // Produce the wire format in a single buffer. No duplicate UTF-8 conversion or full line concatenation.
     internal static byte[] Packet(Sample s,bool newline){
+        byte[] buffer=null;int length;
+        return PacketInto(s,newline,ref buffer,out length,false);
+    }
+    internal static byte[] PacketInto(Sample s,bool newline,ref byte[] buffer,out int length,bool reuse){
         string json=JournalJson(s);
         int count=Utf8.GetByteCount(json);
-        var bytes=new byte[45+count+(newline?1:0)];
+        length=45+count+(newline?1:0);
+        if(!reuse || buffer==null || buffer.Length<length || buffer.Length>65536)
+            buffer=new byte[reuse && length<=65536?Math.Max(length,16384):length];
+        var bytes=buffer;
         Utf8.GetBytes(json,0,json.Length,bytes,45);
         using(var sha=SHA256.Create()){
             string key=Convert.ToBase64String(sha.ComputeHash(bytes,45,count));
             Utf8.GetBytes(key,0,44,bytes,0);
         }
-        bytes[44]=32;if(newline)bytes[bytes.Length-1]=10;
+        bytes[44]=32;if(newline)bytes[length-1]=10;
         return bytes;
     }
     [ThreadStatic] static Dictionary<string,string> metricNames;
@@ -90,7 +97,7 @@ internal static class Recorder {
     internal static void WriteQueue(string dir,BlockingCollection<Sample> queue){
         FileStream file=null;
         var clock=new Stopwatch();
-        var trend=new DeviceTrend();
+        var trend=new DeviceTrend();byte[] packet=null;
         try{
             while(!queue.IsCompleted)try{
                 Sample s;
@@ -103,7 +110,7 @@ internal static class Recorder {
                         file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read);
                         foreach(var old in Directory.GetFiles(dir,"*.log").OrderByDescending(x=>x).Skip(8))File.Delete(old);
                     }
-                    var bytes=Packet(s,true);file.Write(bytes,0,bytes.Length);if(!clock.IsRunning)clock.Start();
+                    int used;var bytes=PacketInto(s,true,ref packet,out used,true);file.Write(bytes,0,used);if(used>65536)packet=null;if(!clock.IsRunning)clock.Start();
                     if(s.sensorUtc>0)trend.Observe(Directory.GetParent(dir).Parent.FullName,s);
                 }
                 if(file!=null && clock.ElapsedMilliseconds>=3000){

@@ -55,13 +55,13 @@ internal sealed partial class Dashboard : Form {
         if(page==3)OpenInsights();
     }
     void Reveal(){Show();WindowState=FormWindowState.Normal;Activate();UpdateView();}
-    void Change(string setting){
+    void Change(string setting,Action completed=null){
         if(busy)return;
         busy=true;action.Enabled=startup.Enabled=false;
         try{
             var p=Process.Start(new ProcessStartInfo(Application.ExecutablePath,"settings "+setting){UseShellExecute=true,Verb="runas"});
             var wait=new Timer{Interval=250};
-            wait.Tick+=(o,e)=>{if(p.HasExited){wait.Stop();wait.Dispose();p.Dispose();busy=false;UpdateView();}};wait.Start();
+            wait.Tick+=(o,e)=>{if(p.HasExited){wait.Stop();wait.Dispose();bool ok=p.ExitCode==0;p.Dispose();busy=false;UpdateView();if(ok && completed!=null)completed();}};wait.Start();
         }catch(Win32Exception e){busy=false;if(e.NativeErrorCode!=1223)MessageBox.Show(e.Message,Text);UpdateView();}
     }
     void UpdateView(){

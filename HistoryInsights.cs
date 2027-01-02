@@ -27,6 +27,20 @@ internal sealed class HistoryInsights {
         var ticks=Health.Load(root,Coverage).Split('\n').Select(x=>x.Trim()).Where(s=>s.Length==18).Take(92);
         RunReports.Write(path,string.Join("\n",new[]{utc.Ticks.ToString()}.Concat(ticks)),false);
     }
+    static string Scheme(Guid value){
+        switch(value.ToString("D")){
+            case "381b4222-f694-41f0-9685-ff5bb260df2e":return "平衡";
+            case "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c":return "高性能";
+            case "a1841308-3541-4fab-bc81-f71556f20b4a":return "节能";
+            default:return "其他计划 "+value.ToString("N").Substring(0,6);
+        }
+    }
+    internal static string PowerChange(Fact e){
+        string a,b;Guid from,to;
+        if(e.fields==null || !e.fields.TryGetValue("OldSchemeGuid",out a) || !e.fields.TryGetValue("NewSchemeGuid",out b) ||
+            !Guid.TryParse(a,out from) || !Guid.TryParse(b,out to) || from==to)return null;
+        return "电源计划   "+Scheme(from)+" → "+Scheme(to);
+    }
     internal void Load(string root,string local,bool live){
         folder=local;
         var now=DateTime.UtcNow;
@@ -56,6 +70,18 @@ internal sealed class HistoryInsights {
                     (e.fields.TryGetValue(e.id==19?"updateTitle":"ServiceName",out name)?name:"事件 "+e.id)});
             }
         }catch(Exception){warning+=" 更新日志不可用。";}
+        if(live){
+            try{
+                foreach(var e in Analysis.Events(now.AddDays(-30),now,"Provider[@Name='Microsoft-Windows-UserModePowerService'] and EventID=12",128)){
+                    string label=PowerChange(e);
+                    if(label!=null)changes.Add(new Change{at=e.time,title=label});
+                }
+            }catch(Exception){warning+=" 电源日志不可用。";}
+            try{
+                foreach(var e in Analysis.Events(now.AddDays(-30),now,"Provider[@Name='MsiInstaller'] and EventID=11707",48,"Application"))
+                    changes.Add(new Change{at=e.time,title="Windows Installer 安装成功记录 · #"+e.record});
+            }catch(Exception){warning+=" 安装日志不可用。";}
+        }
         foreach(var group in facts.Where(f=>ProblemCard.Category(f)==1 && !string.IsNullOrEmpty(f.identity)).GroupBy(f=>f.identity).Take(12)){
             try{
                 var versions=AppUsage.Read(local,group.Key).GroupBy(x=>x.version).Select(x=>new{version=x.Key,at=x.Min(e=>e.from)}).OrderBy(x=>x.at).ToArray();
@@ -113,11 +139,27 @@ internal sealed class HistoryInsights {
         }
         return b.ToString();
     }
+    internal static string ChangeEvidence(ProblemFact[] near,Change c,IEnumerable<DateTime> days,DateTime now){
+        var result=new StringBuilder();
+        var known=days.Select(x=>x.Date).Distinct().ToArray();
+        DateTime day=c.at.ToLocalTime().Date;
+        int left=known.Count(x=>x>=day.AddDays(-7) && x<day);
+        int right=known.Count(x=>x>day && x<day.AddDays(7) && x<now.ToLocalTime().Date);
+        result.AppendLine("观察覆盖　变更日前 "+left+" 个有记录日，之后 "+right+" 个已结束的有记录日，不含变更当天。");
+        foreach(var g in near.GroupBy(x=>x.kind).OrderByDescending(g=>g.Count()).Take(8)){
+            int a=g.Count(x=>x.occurred<c.at.Ticks),z=g.Count()-a;
+            result.AppendLine(g.Key+"　"+a+" → "+z+" 条");
+        }
+        if(left<2 || right<2 || now<c.at.AddDays(2))result.AppendLine("覆盖不足　暂缓判断趋势，至少各观察两个有记录日。");
+        else result.AppendLine("观察限制　有记录日不代表全天在线，需对照版本、启动次数与使用时间。");
+        return result.ToString().TrimEnd();
+    }
     internal string Compare(Change c){
         var b=new StringBuilder(c.ToString()).AppendLine().AppendLine("对照范围   /   变更前后各 7 天，之后最多统计至当前。");
         var near=facts.Where(f=>f.timeBasis!="仅发现时间" && Math.Abs((f.occurred-c.at.Ticks)/(double)TimeSpan.TicksPerDay)<=7 &&
             (c.identity==null || f.identity==c.identity)).ToArray();
         int before=near.Count(x=>x.occurred<c.at.Ticks);
+        b.AppendLine(ChangeEvidence(near,c,days,DateTime.UtcNow));
         b.AppendLine("已记录问题　"+before+" → "+(near.Length-before)+" 条。");
         foreach(var g in near.Where(x=>!string.IsNullOrEmpty(x.identity) && ProblemCard.Category(x)==1)
             .GroupBy(x=>x.identity).OrderByDescending(x=>x.Count()).Take(4)){
