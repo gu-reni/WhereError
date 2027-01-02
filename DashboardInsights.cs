@@ -5,12 +5,12 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed partial class Dashboard {
-    void OpenInsights(){
-        using(var view=InsightsWindow(Recorder.DefaultRoot,Tracking.Folder,null,DateTime.Today)){
+    void OpenInsights(int startPage=0){
+        using(var view=InsightsWindow(Recorder.DefaultRoot,Tracking.Folder,null,DateTime.Today,startPage)){
             view.ShowDialog(this);
         }
     }
-    internal Form InsightsWindow(string root,string folder,HistoryInsights preview,DateTime today){
+    internal Form InsightsWindow(string root,string folder,HistoryInsights preview,DateTime today,int startPage=0){
         var t=Theme;var win=ReviewShell("稳定性日历");
         win.Name="insights";win.Size=new Size(1050,752);win.MinimumSize=new Size(920,660);
         var title=UiTheme.Type(23,true);var medium=UiTheme.Type(15,true);
@@ -64,7 +64,40 @@ internal sealed partial class Dashboard {
             if(active)UiPaint.Box(e.Graphics,Rectangle.Inflate(e.Bounds,-2,-2),7,UiTheme.Over(t.AccentTealSoft,t.Surface));
             UiPaint.Caption(e.Graphics,list.Items[e.Index].ToString(),list.Font,Rectangle.Inflate(e.Bounds,-10,0),active?t.AccentTeal:t.TextSecondary,true);
         };
-        var plot=new Panel{Dock=DockStyle.Bottom,Height=152,BackColor=t.Surface};
+        int chosen=-1;
+        string gameText="";
+        var plot=new ReviewGraph{Dock=DockStyle.Bottom,Height=248,BackColor=t.Surface,TabStop=true,Cursor=Cursors.Hand,Name="frameWindows",AccessibleName="采样窗口，点击或左右键查看详情"};
+        var sceneButton=Command("核对所选窗口的硬件读数",()=>{});
+        Action<int> inspect=index=>{
+            var g=list.SelectedItem as GamePerformance;
+            if(g==null || page!=1)return;
+            chosen=Math.Max(Math.Max(0,g.rounds.Length-48),Math.Min(index,g.rounds.Length-1));
+            text.Text=GamePulse.Selected(g.rounds[chosen],chosen)+"\r\n\r\n"+gameText;
+            text.Select(0,0);sceneButton.Enabled=true;plot.Invalidate();
+        };
+        sceneButton.Name="gameScene";sceneButton.Dock=DockStyle.Bottom;
+        sceneButton.Click+=async(o,e)=>{
+            var g=list.SelectedItem as GamePerformance;
+            if(g==null || chosen<0)return;
+            int k=chosen,ticket=serial;
+            sceneButton.Enabled=false;
+            try{
+                var value=preview!=null?"示例窗口   /   CPU 52%    GPU 84%    内存提交率 61%":await Task.Run(()=>GamePulse.Context(root,g.rounds[k]));
+                if(!win.IsDisposed && serial==ticket && k==chosen)text.Text=GamePulse.Selected(g.rounds[k],k)+"\r\n\r\n"+value+"\r\n\r\n"+gameText;
+            }catch(Exception){if(!win.IsDisposed && serial==ticket && k==chosen)text.Text="现场暂不可读。\r\n"+gameText;}
+            finally{if(!win.IsDisposed)sceneButton.Enabled=chosen>=0;}
+        };
+        sceneButton.Enabled=false;
+        plot.MouseDown+=(o,e)=>{
+            var g=list.SelectedItem as GamePerformance;
+            if(g==null)return;
+            plot.Focus();
+            int n=Math.Min(48,g.rounds.Length);
+            inspect(g.rounds.Length-n+n*e.X/Math.Max(1,plot.Width));
+        };
+        plot.KeyDown+=(o,e)=>{
+            if(e.KeyCode==Keys.Left || e.KeyCode==Keys.Right){inspect(chosen+(e.KeyCode==Keys.Right?1:-1));e.Handled=true;}
+        };
         plot.Paint+=(o,e)=>{
             var g=list.SelectedItem as GamePerformance;
             if(g==null || !plot.Visible)return;
@@ -78,11 +111,12 @@ internal sealed partial class Dashboard {
                 for(int j=0;j<values.Length;j++){
                     float x=step*(j+.5f),width=Math.Min(20,step*.65f);
                     float y=(float)(h*values[j].p99Us/max),m=(float)(h*values[j].medianUs/max);
-                    e.Graphics.FillRectangle(a,x-width/2,30+h-y,width,y);
+                    if(j+g.rounds.Length-values.Length==chosen)using(var hi=new SolidBrush(t.Warn))e.Graphics.FillRectangle(hi,x-width/2,30+h-y,width,y);
+                    else e.Graphics.FillRectangle(a,x-width/2,30+h-y,width,y);
                     e.Graphics.FillRectangle(b,x-width/2,30+h-m,width,m);
                 }
             }
-            UiPaint.Caption(e.Graphics,"从早到晚   ·   最近 "+values.Length+" 窗口   ·   最高 "+(max/1000).ToString("0.00")+" ms",Font,new Rectangle(0,h+32,w,23),t.TextMuted,true);
+            UiPaint.Caption(e.Graphics,"点击查看   ·   最近 "+values.Length+" 窗口   ·   最高 "+(max/1000).ToString("0.00")+" ms",Font,new Rectangle(0,h+32,w,23),t.TextMuted,true);
         };
         plot.Resize+=(o,e)=>plot.Invalidate();
         var help=OutputBox();help.BackColor=t.Surface;help.ForeColor=t.TextSecondary;
@@ -94,7 +128,7 @@ internal sealed partial class Dashboard {
             if(win.IsDisposed)return;
             signal.Enabled=true;if(page==4)text.Text=info+"\r\n\r\n"+model.network;
         };
-        left.Controls.AddRange(new Control[]{calendar,list,plot,help,signal});
+        left.Controls.AddRange(new Control[]{calendar,list,plot,help,signal,sceneButton});
         Action refresh=null;
         var prev=Command("上月",()=>{selected=new DateTime(selected.Year,selected.Month,1).AddMonths(-1);refresh();});
         var next=Command("下月",()=>{selected=new DateTime(selected.Year,selected.Month,1).AddMonths(1);refresh();});
@@ -129,7 +163,9 @@ internal sealed partial class Dashboard {
             if(page==1){
                 var item=(GamePerformance)list.SelectedItem;
                 stats(new[]{"平均 FPS","1% Low","0.1% Low"},new[]{GamePerformance.Rate(item.Mean),GamePerformance.Rate(item.Low(100)),GamePerformance.Rate(item.Low(1000))});
-                text.Text=item.Describe(model.games.Skip(list.SelectedIndex+1).FirstOrDefault(x=>x.name==item.name));
+                chosen=-1;sceneButton.Enabled=false;
+                gameText=GamePulse.Report(item,model.rounds)+"\r\n\r\n"+item.Describe(model.games.Skip(list.SelectedIndex+1).FirstOrDefault(x=>x.name==item.name));
+                text.Text=gameText;
                 plot.Invalidate();
             }
             if(page==2){
@@ -141,14 +177,14 @@ internal sealed partial class Dashboard {
                 }catch(Exception){if(!win.IsDisposed && serial==id && page==2)win.BeginInvoke(new Action(()=>{if(!win.IsDisposed && serial==id && page==2)text.Text="变更对照读取不完整。";}));}
             }
         };
-        var names=new[]{"稳定性日历","游戏性能","更新影响","资源增长","网络分段"};
+        var names=new[]{"稳定性日历","游戏性能","更新影响","资源增长","网络分段","硬件趋势"};
         var buttons=new FlatActionButton[names.Length];
         Action<int> show=i=>{
             page=i;serial++;header.Text=names[i];
             for(int j=0;j<buttons.Length;j++){buttons[j].Variant=i==j?ActionStyle.Primary:ActionStyle.Secondary;buttons[j].Invalidate();}
-            subtitle.Text=new[]{"按日期查看故障、采样、变更与处理记录。未发现问题不代表全天正常。","仅统计确认前台的采样窗口，无法代表整场帧率。","点击左侧变更，对照相邻时间段的故障和游戏表现。","持续增长是排查线索，不能单独证明资源泄漏。","复用现有探测和系统事件。无线信号仅读取当前质量，不保存网络名称。"}[i];
-            scores.Visible=i==0 || (i==1 && model.games.Length>0);calendar.Visible=i==0;list.Visible=i==1 || i==2;plot.Visible=i==1;help.Visible=i>=3;signal.Visible=i==4;
-            list.Items.Clear();heading.Text=new[]{"当天记录","采样表现","变更前后","近期观察","分段诊断"}[i];
+            subtitle.Text=new[]{"按日期查看故障、采样、变更与处理记录。未发现问题不代表全天正常。","仅统计确认前台的采样窗口，无法代表整场帧率。","点击左侧变更，对照相邻时间段的故障和游戏表现。","持续增长是排查线索，不能单独证明资源泄漏。","复用现有探测和系统事件。无线信号仅读取当前质量，不保存网络名称。","按设备与负载区间比较，读数缺失时保留空白。"}[i];
+            scores.Visible=i==0 || (i==1 && model.games.Length>0);calendar.Visible=i==0;list.Visible=i==1 || i==2;plot.Visible=i==1;help.Visible=i>=3;signal.Visible=i==4;sceneButton.Visible=i==1;
+            list.Items.Clear();heading.Text=new[]{"当天记录","采样表现","变更前后","近期观察","分段诊断","两周对照"}[i];
             if(i==0)refresh();
             if(i==1 || i==2){
                 list.Items.AddRange(i==1?(object[])model.games:model.changes.ToArray());
@@ -159,6 +195,10 @@ internal sealed partial class Dashboard {
             if(i==3){
                 help.Text="识别持续增长\r\n\r\n01    按进程和启动时间分开观察。\r\n\r\n02    核对私有内存、句柄、线程是否持续增加，是否在负载结束后回落。\r\n\r\n03    观察前台图形对象。GDI 用于绘图，USER 包括窗口、菜单等对象。\r\n\r\n建议在相同操作下复测，保留出现增长时的任务与时间。";
                 text.Text=model.resources;
+            }
+            if(i==5){
+                help.Text="如何判断变化\r\n\r\n01    比较相似负载\r\nCPU 与 GPU 按负载分组。不同显卡和传感器各自对照。\r\n\r\n02    看变化是否持续\r\n两边都至少有两个采样日和六次读数才提示变化。\r\n\r\n03    逐一排查\r\n温度上升时，先核对环境、风扇、电源与频率。\r\n\r\n存储健康见本页下方，驱动更新与网络事件可切换上方页面核实。";
+                text.Text=model.devices;
             }
             if(i==4){
                 help.Text="排查顺序\r\n\r\n01    本机和无线链路\r\n检查网卡重置、Wi-Fi 断开与信号质量。\r\n\r\n02    网关和公网\r\n检查延迟是否同步升高，核对后台带宽占用。\r\n\r\n03    DNS 和目标服务\r\n域名解析失败与公网探测无响应需要分别判断。";
@@ -177,7 +217,7 @@ internal sealed partial class Dashboard {
                     var loaded=new HistoryInsights();await Task.Run(()=>loaded.Load(root,folder,true));model=loaded;
                 }
                 if(win.IsDisposed)return;
-                grid.Visible=true;bar.Enabled=true;show(0);
+                grid.Visible=true;bar.Enabled=true;show(startPage);
             }catch(Exception ex){if(!win.IsDisposed)subtitle.Text="本机记录加载不完整。"+ex.GetType().Name;}
         };
         FadeIn(win);return win;

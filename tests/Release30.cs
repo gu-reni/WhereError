@@ -36,6 +36,34 @@ internal sealed partial class Dashboard {
             var index=new RecentProblems(root);index.Load(root,64,false);
             var f=index.Groups(false).First()[0];
             using(var page=new Dashboard(false,true)){
+                if(Path.GetFileName(output)=="v3.5"){
+                    var day=start.ToLocalTime().Date;
+                    var sample=InsightsReplay.Demo(day);
+                    page.Theme=UiTheme.DarkMode;
+                    for(int i=0;i<sample.rounds.Length;i++)for(int n=0;n<sample.rounds[i].slowUs.Length;n++)
+                        sample.rounds[i].slowUs[n]-=i*10+n;
+                    var games=page.InsightsWindow(root,root,sample,day,1);games.Owner=page;
+                    ExampleShot(games,output,"game",()=>games.Controls.Find("insightDetails",true).Single().Text.Contains("采样概览"));
+                    page.Theme=UiTheme.LightMode;
+                    page.startHidden=false;page.EnsureSurface();page.homeDue=DateTime.MaxValue;page.ClientSize=new Size(1210,830);
+                    page.ShowInTaskbar=false;page.Location=new Point(-8000,0);page.StartPosition=FormStartPosition.Manual;
+                    page.Show();page.refresh.Stop();Application.DoEvents();
+                    page.week[0].Set(new[]{0,1,2,1,1,3,2});page.week[1].Set(new[]{0,0,1,0,0,2,1});page.week[2].Set(new[]{0,1,0,0,0,0,0});
+                    page.healthSummary.Set("设备状态   ·   有一项待核对","显卡驱动曾恢复一次");
+                    page.latestIncident.Set("最近异常   ·   游戏卡顿","Skyline Demo    15:12");
+                    page.cpuCard.Set("57","正常",false,"5 分钟峰值 64 °C","负载 32%",new double[]{42,46,44,51,56,55,64,59,57},.57);
+                    page.gpuCard.Set("49","正常",false,"5 分钟峰值 58 °C","无热限制",new double[]{32,39,37,43,41,48,58,47,49},.49);
+                    page.countCard.Set("128","活跃",false,"帧探测已采样","网络已更新",new double[]{70,84,100,91,120,112,128},.94);
+                    page.detail.Visible=false;page.action.Text="暂停记录";page.action.Glyph=UiIcon.Pause;
+                    page.SetAttention(1);
+                    var cards=ProblemCard.Build(index,root,0);
+                    cards[0].note="已确认    ·    近 7 天 3 次    ·    保存工作后，停用最近添加的扩展并复测。";
+                    page.BindHome(cards);
+                    page.incidents.Items.Clear();page.incidents.Text="";
+                    page.sampleState.Text="常规采样 5 秒 · 15:15:30";page.stageSub.Text="演示数据    /    采样正常";
+                    CaptureRelease(page,Path.Combine(output,"home.png"));
+                    return;
+                }
                 if(Path.GetFileName(output)=="v3.4"){
                     var r=Review34Replay.Demo();
                     var v=page.RecapWindow(root,r.target,false,r);

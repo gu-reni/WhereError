@@ -5,26 +5,49 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 // Keep the foreground hook and its identity stable when the optional UI is closed.
-internal sealed class TrayHost : NativeWindow,IDisposable {
+internal sealed class TrayHost : IDisposable {
     internal static int OwnerPid;
     internal static readonly int PanelMessage=RegisterWindowMessage("WhereError.Panel.33");
     [DllImport("user32",CharSet=CharSet.Unicode)] static extern int RegisterWindowMessage(string name);
     [DllImport("user32")] static extern bool PostMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
     [DllImport("user32")] static extern bool AllowSetForegroundWindow(int pid);
-    readonly NotifyIcon icon=new NotifyIcon();
+    readonly WinTray native;
+    readonly Fallback fallback;
+    IntPtr Handle{get{return native!=null?native.Handle:fallback.Handle;}}
+    [StructLayout(LayoutKind.Sequential)] struct Position {internal int X,Y;}
+    [DllImport("user32")] static extern bool GetCursorPos(out Position pt);
     [DllImport("user32")] static extern IntPtr CreatePopupMenu();
     [DllImport("user32")] static extern bool DestroyMenu(IntPtr menu);
     [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool AppendMenu(IntPtr menu,uint flags,UIntPtr id,string text);
     [DllImport("user32")] static extern int TrackPopupMenu(IntPtr menu,uint flags,int x,int y,int reserved,IntPtr owner,IntPtr rect);
-    readonly Icon mark;
     Process panel;
     internal TrayHost(){
+        try{native=new WinTray(typeof(App).Assembly.Location,()=>Show(0),Popup);}
+        catch(Exception){fallback=new Fallback(this);}
+    }
+    internal void Run(){if(native!=null)native.Run();else RunFallback();}
+    static void RunFallback(){Application.Run();}
+    sealed class Fallback : NativeWindow,IDisposable {
+        readonly NotifyIcon icon=new NotifyIcon();
+        readonly Icon mark;
+        readonly TrayHost tray;
+        internal Fallback(TrayHost parent){
+        tray=parent;
         CreateHandle(new CreateParams{Caption="WhereError.PrivateTray",Style=0});
         using(var s=typeof(App).Assembly.GetManifestResourceStream("mark.ico"))mark=new Icon(s,SystemInformation.SmallIconSize);
         icon.Icon=mark;icon.Text="WhereError";
-        icon.MouseUp+=(o,e)=>{if(e.Button==MouseButtons.Right)Popup();};
-        icon.DoubleClick+=(o,e)=>Show(0);icon.Visible=true;
+        icon.MouseUp+=(o,e)=>{if(e.Button==MouseButtons.Right)tray.Popup();};
+        icon.DoubleClick+=(o,e)=>tray.Show(0);icon.Visible=true;
+        }
+        protected override void WndProc(ref Message m){
+            if(m.Msg==App.ShowWindowMessage && m.Msg!=0 && tray!=null){tray.Show(0);return;}
+            base.WndProc(ref m);
+        }
+        public void Dispose(){
+            icon.Visible=false;icon.Dispose();mark.Dispose();
+            if(Handle!=IntPtr.Zero)DestroyHandle();
+        }
     }
     void Popup(){
         var menu=CreatePopupMenu();
@@ -36,7 +59,7 @@ internal sealed class TrayHost : NativeWindow,IDisposable {
                 if(i==4)AppendMenu(menu,0x800,UIntPtr.Zero,null);
                 if(!AppendMenu(menu,0,(UIntPtr)(i+1),labels[i]))return;
             }
-            var pt=Cursor.Position;
+            Position pt;if(!GetCursorPos(out pt))return;
             SetForegroundWindow(Handle);
             choice=TrackPopupMenu(menu,0x102,pt.X,pt.Y,0,Handle,IntPtr.Zero);
             PostMessage(Handle,0,IntPtr.Zero,IntPtr.Zero);
@@ -48,7 +71,7 @@ internal sealed class TrayHost : NativeWindow,IDisposable {
             catch(System.ComponentModel.Win32Exception ex){if(ex.NativeErrorCode!=1223)MessageBox.Show(ex.Message,"WhereError");}
         }else if(choice==6){
             if(panel!=null && !panel.HasExited)panel.CloseMainWindow();
-            Application.ExitThread();
+            if(native!=null)WinTray.Quit();else Application.ExitThread();
         }
     }
     internal void Show(int page){
@@ -61,16 +84,12 @@ internal sealed class TrayHost : NativeWindow,IDisposable {
             }
             if(panel!=null){panel.Dispose();panel=null;}
             using(var self=Process.GetCurrentProcess())
-                panel=Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--panel "+self.Id+" "+page){UseShellExecute=false});
+                panel=Process.Start(new ProcessStartInfo(typeof(App).Assembly.Location,"--panel "+self.Id+" "+page){UseShellExecute=false});
         }catch(Exception ex){MessageBox.Show(ex.Message,"界面未能打开");}
     }
-    protected override void WndProc(ref Message m){
-        if(m.Msg==App.ShowWindowMessage && m.Msg!=0){Show(0);return;}
-        base.WndProc(ref m);
-    }
     public void Dispose(){
-        icon.Visible=false;icon.Dispose();mark.Dispose();
+        if(native!=null)native.Dispose();
+        if(fallback!=null)fallback.Dispose();
         if(panel!=null)panel.Dispose();
-        if(Handle!=IntPtr.Zero)DestroyHandle();
     }
 }

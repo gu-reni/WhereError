@@ -232,8 +232,14 @@ internal static class ProcessTraffic {
         bool capped=false;
         var dxgi=new Guid("ca11c036-0102-4a2d-a6ad-f03cfed5d3c9");
         var chains=new Dictionary<ChainKey,List<long>>();
+        // Ignore compositor presents which cannot belong to a tracked application.
+        var compositors=new HashSet<int>();
+        if(initialCounts!=null)foreach(var row in initialCounts)
+            if(string.Equals(row.Value.name,"dwm.exe",StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(row.Value.name,"explorer.exe",StringComparison.OrdinalIgnoreCase))
+                compositors.Add(row.Key);
         Receive receive=delegate(ref Record r){
-            if(r.pid==idleDesktop || r.provider!=dxgi || r.id!=42 || r.version!=0)return;
+            if(r.pid==idleDesktop || r.provider!=dxgi || r.id!=42 || r.version!=0 || compositors.Contains(r.pid))return;
             int size=(r.flags&0x20)!=0?4:8;
             if(r.length<size+4 || (Marshal.ReadInt32(r.data,size)&1)!=0)return;
             var key=new ChainKey(r.pid,size==4?(long)Marshal.ReadInt32(r.data):Marshal.ReadInt64(r.data));

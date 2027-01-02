@@ -17,6 +17,7 @@ internal sealed class HistoryInsights {
     internal GamePerformance[] games=new GamePerformance[0];
     internal ProblemFact[] facts=new ProblemFact[0];
     internal readonly List<Tracking.Mark> fixes=new List<Tracking.Mark>();
+    internal string devices="暂无设备趋势。";
     internal string resources,network,warning="";
     internal string folder;
     internal const string Coverage="coverage-days.tsv";
@@ -78,6 +79,8 @@ internal sealed class HistoryInsights {
         var findings=GuiGrowth.Findings(local).ToArray();
         b.AppendLine(findings.Length==0?"暂无达到条件的记录。":string.Join("\r\n",findings));
         resources=b.AppendLine("同一前台进程约每分钟至多观察一次，需要连续 11 个有效样本。受保护进程或缺失版本可能无法读取。").ToString();
+        try{devices=DeviceTrend.Report(DeviceTrend.Read(root),now)+"\r\n\r\n"+string.Join("\r\n",RiskReview.Storage(root).Take(8));}
+        catch(Exception){devices="设备趋势记录暂不可读。";}
         network=live?LinkReview.Report(root,now):"离线示例";
     }
     internal int Count(DateTime day){return facts.Count(x=>x.At.Date==day.Date);}
@@ -120,10 +123,12 @@ internal sealed class HistoryInsights {
             b.AppendLine().AppendLine(g.First().app);
             try{b.Append(Impact(g,c.at,AppUsage.Read(folder,g.Key).ToArray()));}catch(Exception){b.AppendLine("前台对照暂不可读。");}
         }
+        b.AppendLine().AppendLine("软件兼容性   /   同签名复发").AppendLine(CaseReview.Compatibility(near,c.at));
         if(c.identity==null)foreach(var g in rounds.Where(x=>Math.Abs((x.at-c.at).TotalDays)<=7).GroupBy(x=>new{x.name,x.mode}).Take(8)){
             var a=g.Where(x=>x.at<c.at).ToArray();var z=g.Where(x=>x.at>=c.at).ToArray();
             if(a.Length==0 || z.Length==0)continue;
             b.AppendLine(g.Key.name+" · "+g.Key.mode+"   异常窗口   "+a.Count(x=>x.bad || x.brief)+"/"+a.Length+" → "+z.Count(x=>x.bad || x.brief)+"/"+z.Length);
+            b.AppendLine(GamePulse.Impact(a,z));
         }
         b.AppendLine().AppendLine("首次观测与安装时刻可能不同。若以首次故障为界，起点本身即包含故障，不能用于判断升级导致故障。");
         if(changes.Any(x=>x!=c && Math.Abs((x.at-c.at).TotalDays)<1))b.AppendLine("相邻 24 小时还有其他变更，请逐项复测。");

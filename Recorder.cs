@@ -90,6 +90,7 @@ internal static class Recorder {
     internal static void WriteQueue(string dir,BlockingCollection<Sample> queue){
         FileStream file=null;
         var clock=new Stopwatch();
+        var trend=new DeviceTrend();
         try{
             while(!queue.IsCompleted)try{
                 Sample s;
@@ -103,6 +104,7 @@ internal static class Recorder {
                         foreach(var old in Directory.GetFiles(dir,"*.log").OrderByDescending(x=>x).Skip(8))File.Delete(old);
                     }
                     var bytes=Packet(s,true);file.Write(bytes,0,bytes.Length);if(!clock.IsRunning)clock.Start();
+                    if(s.sensorUtc>0)trend.Observe(Directory.GetParent(dir).Parent.FullName,s);
                 }
                 if(file!=null && clock.ElapsedMilliseconds>=3000){
                     file.Flush(true);clock.Reset();

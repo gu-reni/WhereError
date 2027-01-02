@@ -1,4 +1,4 @@
-﻿param([switch]$Channel)
+﻿param([switch]$Channel,[switch]$Profile)
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $refs=Join-Path $PWD 'vendor\build'
@@ -22,7 +22,8 @@ try{
         }finally{Remove-Job $job -Force}
         return
     }
-    foreach($mode in 'managed','native','wire','native','managed','driver','combined'){
+    $modes=if($Profile){'forms-host','win32-host','win32-host','forms-host','sensors'}else{'managed','native','wire','native','managed','driver','combined'}
+    foreach($mode in $modes){
         powershell.exe -NoProfile -Command "[void][Reflection.Assembly]::LoadFrom('$refs\LibreHardwareMonitorLib.dll');[Reflection.Assembly]::Load([IO.File]::ReadAllBytes('$dll')).GetType('Architecture').GetMethod('Run',[Reflection.BindingFlags]'Static,NonPublic').Invoke(`$null,@('$mode'))"
         if($LASTEXITCODE){throw 'Prototype failed'}
     }

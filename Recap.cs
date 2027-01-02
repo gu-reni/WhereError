@@ -56,21 +56,22 @@ internal sealed class Recap {
             (Peak(Dpc)=="—" && Peak(Isr)=="—"?"缺少中断计数，可开启一次手动深度诊断后复测。":"中断计数为全机采样均值，不能将延迟直接归给同期出现的驱动。")+
             "\r\n\r\n"+string.Join("\r\n\r\n",notes);
     }
-    internal void Plot(Graphics g,Rectangle area,Color grid,Color cpu,Color memory,Color marker){
+    internal void Plot(Graphics g,Rectangle area,Color grid,Color cpu,Color memory,Color marker,bool zoom=false){
         if(area.Width<2 || area.Height<2)return;
         g.SmoothingMode=SmoothingMode.AntiAlias;
         using(var pen=new Pen(grid)){
             for(int i=0;i<=4;i++)g.DrawLine(pen,area.X,area.Y+i*area.Height/4,area.Right,area.Y+i*area.Height/4);
         }
         using(var pen=new Pen(marker,1.5f){DashStyle=DashStyle.Dash}){
-            int x=area.X+area.Width*5/6;g.DrawLine(pen,x,area.Y,x,area.Bottom);
+            int x=area.X+(zoom?area.Width/2:area.Width*5/6);g.DrawLine(pen,x,area.Y,x,area.Bottom);
         }
         foreach(var key in new[]{Cpu,Memory})using(var pen=new Pen(key==Cpu?cpu:memory,2.4f))using(var brush=new SolidBrush(pen.Color)){
             Sample last=null;PointF prev=new PointF();
             foreach(var s in points){
                 var v=Value(s,key);
                 if(!v.HasValue){last=null;continue;}
-                var pt=new PointF(area.Left+area.Width*(5f/6+(float)(s.utc-target.occurred)/(360*TimeSpan.TicksPerSecond)),area.Bottom-area.Height*(float)v/100);
+                if(zoom && Math.Abs(s.utc-target.occurred)>60*TimeSpan.TicksPerSecond)continue;
+                var pt=new PointF(area.Left+area.Width*((zoom ? .5f:5f/6)+(float)(s.utc-target.occurred)/((zoom?120:360)*TimeSpan.TicksPerSecond)),area.Bottom-area.Height*(float)v/100);
                 if(last!=null && s.utc-last.utc<=8*TimeSpan.TicksPerSecond)g.DrawLine(pen,prev,pt);
                 g.FillEllipse(brush,pt.X-2,pt.Y-2,4,4);
                 last=s;prev=pt;
@@ -113,12 +114,13 @@ internal sealed class Recap {
     internal string Html(){
         using(var image=Image())using(var stream=new MemoryStream()){
             image.Save(stream,System.Drawing.Imaging.ImageFormat.Png);
-            var html=new StringBuilder("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\"><title>WhereError · 匿名复盘</title><style>body{background:#edf3f8;color:#183044;max-width:960px;margin:4% auto;font:16px/2 system-ui}img,details{width:100%;border-radius:18px;background:white}details{margin-top:16px;text-align:center;padding:16px 0}summary{cursor:pointer;color:teal}table{margin:auto;width:90%;font-variant-numeric:tabular-nums}td{border-top:1px solid #e3ebef}</style><img alt='匿名复盘图' src='data:image/png;base64,");
-            html.Append(Convert.ToBase64String(stream.ToArray())).Append("'><details><summary>查看相对时间与逐次采样</summary><table><tr><th>秒</th><th>CPU</th><th>内存提交率</th><th>DPC</th><th>ISR</th></tr>");
+            var html=new StringBuilder("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\"><title>WhereError · 匿名复盘</title><style>body{background:#edf3f8;color:#183044;max-width:960px;margin:4% auto;font:16px/2 system-ui}img,details{width:100%;border-radius:18px;background:white}details{margin-top:16px;text-align:center;padding:16px 0}summary{cursor:pointer;color:teal}table{margin:auto;width:90%;font-variant-numeric:tabular-nums}tbody tr:hover{background:#d6f6ed}summary{font-weight:600}td{padding:5px}details{box-sizing:border-box}tr.event{background:#ffefd2;color:#633b13}@media(prefers-color-scheme:dark){body{background:#101d2d;color:#deedf8}details{background:#192c41}summary{color:#76ead8}tbody tr:hover{background:#255257;color:white}}@media(prefers-reduced-motion:no-preference){details[open] table{animation:rise .18s ease-out}@keyframes rise{from{opacity:.3;transform:translateY(6px)}}}td{border-top:1px solid #e3ebef}</style><img alt='匿名复盘图' src='data:image/png;base64,");
+            html.Append(Convert.ToBase64String(stream.ToArray())).Append("'><details><summary>查看相对时间与逐次采样</summary><table><tr><th>秒</th><th>CPU</th><th>内存提交率</th><th>DPC</th><th>ISR</th><th>GPU 峰值通道</th></tr>");
             foreach(var s in points){
-                html.Append("<tr><td>").Append(((s.utc-target.occurred)/(double)TimeSpan.TicksPerSecond).ToString("0.0",CultureInfo.InvariantCulture)).Append("</td>");
+                html.Append(Math.Abs(s.utc-target.occurred)<=TimeSpan.TicksPerSecond?"<tr class=event><td>":"<tr><td>").Append(((s.utc-target.occurred)/(double)TimeSpan.TicksPerSecond).ToString("0.0",CultureInfo.InvariantCulture)).Append("</td>");
                 foreach(string key in new[]{Cpu,Memory,Dpc,Isr})html.Append("<td>").Append(Value(s,key).HasValue?Value(s,key).Value.ToString("0.##",CultureInfo.InvariantCulture)+"%":"—").Append("</td>");
-                html.Append("</tr>");
+                var gpu=EvidenceReview.Gpu(s);
+                html.Append("<td>").Append(gpu.HasValue?gpu.Value.ToString("0.##",CultureInfo.InvariantCulture)+"%":"—").Append("</td></tr>");
             }
             return html.Append("</table></details></html>").ToString();
         }

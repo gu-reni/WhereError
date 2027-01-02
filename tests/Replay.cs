@@ -1074,8 +1074,10 @@ internal sealed partial class Dashboard {
             File.WriteAllText(marker,"24");
             if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 24");
             File.WriteAllText(marker,"25");
-            if(!App.SetupCurrent(marker))throw new Exception("v3.4 reinstall loop");
-            Console.WriteLine("PASS v3.4 release marker distinguishes v3.3");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 25");
+            File.WriteAllText(marker,"26");
+            if(!App.SetupCurrent(marker))throw new Exception("v3.5 reinstall loop");
+            Console.WriteLine("PASS v3.5 release marker distinguishes v3.4");
             long end=DateTime.UtcNow.Ticks;
             var file=Path.Combine(root,"01.log");
             Func<int,int,string> line=(seconds,temp)=>Recorder.Encode(new Sample{utc=end-seconds*TimeSpan.TicksPerSecond,

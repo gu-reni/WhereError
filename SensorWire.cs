@@ -53,7 +53,7 @@ internal static class SensorWire {
         }
     }
     internal static bool Binary(byte[] data){return data.Length>=36 && BitConverter.ToInt32(data,0)==Tag;}
-    internal static Sample Unpack(byte[] data,int length,ref string last,Sample previous){
+    internal static Sample Unpack(byte[] data,int length,ref string last,Sample previous,SensorService.Reader reader){
         using(var sha=SHA256.Create()){
             var digest=sha.ComputeHash(data,36,length-36);
             for(int i=0;i<32;i++)if(data[4+i]!=digest[i])return null;
@@ -72,7 +72,7 @@ internal static class SensorWire {
                     }
                     var text=Get(r);
                     if(stream.Position!=stream.Length)return null;
-                    if(text!=null)s.traffic=new JavaScriptSerializer().Deserialize<TrafficWindow>(text);
+                    if(text!=null)s.traffic=reader.Traffic(text);
                     last=key;return s;
                 }
             }catch(IOException){}catch(ArgumentException){}catch(InvalidOperationException){}catch(FormatException){}catch(OverflowException){}

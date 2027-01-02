@@ -9,8 +9,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("WhereError")]
-[assembly: System.Reflection.AssemblyVersion("3.4.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.5.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.5.0.0")]
 
 internal sealed class MonitorService : ServiceBase {
     Thread worker;
@@ -37,7 +37,7 @@ internal static class App {
     internal static readonly string RuntimeDir=Path.Combine(InstallDir,"Runtime-4.1");
     internal static readonly string Installed=Path.Combine(RuntimeDir,"WhereError.exe");
     // v2.3 also used Runtime-4.1. Refresh the installed tray executable on upgrade.
-    const string SetupRevision="25";
+    const string SetupRevision="26";
     internal static bool SetupCurrent(string path){
         try{return File.ReadAllText(path).Trim()==SetupRevision;}
         catch(IOException){return false;}
@@ -131,6 +131,10 @@ internal static class App {
     }
     [STAThread] static int Main(string[] args){
         bool trayOnly=args.Length==1 && args[0]=="--tray";
+        if(args.Length==0 || trayOnly)return Desktop(trayOnly);
+        return Command(args);
+    }
+    static int Command(string[] args){
         if(args.Length==3 && args[0]=="--panel"){
             int route;
             if(!int.TryParse(args[1],out TrayHost.OwnerPid) || TrayHost.OwnerPid<=0 || !int.TryParse(args[2],out route) || route<0 || route>3)return 2;
@@ -141,7 +145,7 @@ internal static class App {
             }
             return 0;
         }
-        if(args.Length>0 && !trayOnly){
+        {
             if(args[0]=="clean" && args.Length==3){
                 try{ReportFiles.Clean(Recorder.DefaultRoot,int.Parse(args[1]),args[2]);return 0;}catch(Exception){return 1;}
             }
@@ -158,13 +162,14 @@ internal static class App {
             }
             return Recorder.Run(args);
         }
-        Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+    }
+    static int Desktop(bool trayOnly){
         bool first;
         using(var instance=new Mutex(true,@"Local\WhereError.Dashboard.v4.1",out first)){
             if(!first){if(!trayOnly)PostMessage(new IntPtr(0xffff),ShowWindowMessage,IntPtr.Zero,IntPtr.Zero);return 0;}
             using(var focus=new ForegroundTracker())using(var host=new TrayHost()){
                 if(!trayOnly)host.Show(0);
-                Application.Run();
+                host.Run();
             }
         }
         return 0;

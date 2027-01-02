@@ -133,7 +133,7 @@ internal sealed partial class Dashboard {
         conflicts.Name="openConflicts";conflicts.Enabled=false;
         var recap=Command("故障复盘",()=>{
             var f=evidence.SelectedItem as ProblemFact;
-            if(f!=null)using(var dialog=RecapWindow(root,f,system))dialog.ShowDialog(window);
+            if(f!=null)using(var dialog=RecapWindow(root,f,system,null,CaseReview.Earlier(data,f)))dialog.ShowDialog(window);
         });
         recap.Name="openRecap";
         var guide=Command("解决向导",()=>{

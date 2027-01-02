@@ -10,6 +10,52 @@ internal static class Architecture {
     [DllImport("user32")] static extern bool DestroyMenu(IntPtr menu);
     [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool AppendMenu(IntPtr menu,uint flags,UIntPtr id,string text);
     static long Private(){using(var p=Process.GetCurrentProcess())return p.PrivateMemorySize64;}
+
+    static void Host(bool forms){
+        long before=Private();
+        string endpoint="Profile."+Guid.NewGuid().ToString("N");
+        using(var focus=new ForegroundTracker(endpoint)){
+            for(int i=0;i<5;i++)if(ForegroundTracker.Read(endpoint)==null)throw new Exception("Focus pipe");
+            if(forms)FormsHost(before);
+            else{
+                int hits=0;
+                using(var tray=new WinTray(System.IO.Path.GetFullPath("WhereError.exe"),()=>hits++,()=>hits++,true))tray.TestDispatch();
+                if(hits!=2)throw new Exception("Tray routing");
+                Console.WriteLine("Win32 host delta "+(Private()-before));
+            }
+        }
+    }
+    static void FormsHost(long before){
+        Application.EnableVisualStyles();
+        var w=new NativeWindow();
+        w.CreateHandle(new CreateParams{Caption="WE prototype",Style=0});
+        using(var icon=new NotifyIcon()){
+            icon.Icon=System.Drawing.SystemIcons.Application;
+            using(var timer=new Timer{Interval=100}){
+                timer.Tick+=(s,e)=>Application.ExitThread();timer.Start();Application.Run();
+            }
+            Console.WriteLine("Forms host delta "+(Private()-before));
+        }
+        w.DestroyHandle();
+    }
+    static void Sensors(){
+        var pc=new LibreHardwareMonitor.Hardware.Computer();
+        try{
+            pc.Open();
+            foreach(string key in new[]{"Memory","Network","Battery","Storage","Motherboard","Cpu","Gpu"}){
+                long start=Private();
+                typeof(LibreHardwareMonitor.Hardware.Computer).GetProperty("Is"+key+"Enabled").SetValue(pc,true,null);
+                var row=SensorService.Capture(pc);
+                Console.WriteLine(key+" delta "+(Private()-start)+" cumulative metrics "+row.metrics.Count);
+            }
+            var all=pc.Hardware.SelectMany(h=>h.Sensors.Concat(h.SubHardware.SelectMany(sub=>sub.Sensors))).ToArray();
+            foreach(bool trim in new[]{false,true}){
+                if(trim)foreach(var sensor in all)sensor.ValuesTimeWindow=TimeSpan.Zero;
+                var clock=Stopwatch.StartNew();
+                for(int i=0;i<6;i++){var s=SensorService.Capture(pc);if(i==5)Console.WriteLine("trim "+trim+" history "+all.Sum(x=>x.Values.Count())+" metrics "+s.metrics.Count+" ms "+clock.ElapsedMilliseconds);}
+            }
+        }finally{pc.Close();}
+    }
     static void Combined(){
         var pc=new LibreHardwareMonitor.Hardware.Computer{IsGpuEnabled=true};
         try{
@@ -25,7 +71,9 @@ internal static class Architecture {
     }
     internal static void Run(string mode){
         Private();long initial=Private();
-        if(mode.StartsWith("server-")){
+        if(mode.EndsWith("-host"))Host(mode=="forms-host");
+        else if(mode=="sensors")Sensors();
+        else if(mode.StartsWith("server-")){
             using(var stop=new System.Threading.ManualResetEvent(false))
             using(var ready=new System.Threading.ManualResetEvent(false))
             using(var id=System.Security.Principal.WindowsIdentity.GetCurrent()){

@@ -1,6 +1,6 @@
 ﻿# Developer upgrade for an existing, running installation. The compiler and optional
 # benchmark always run in the invoking user's process, outside the elevated helper.
-param([switch]$Measure120Hz,[switch]$TestHandshake,[switch]$TestCancel)
+param([switch]$ProbeStages,[switch]$Measure120Hz,[switch]$TestHandshake,[switch]$TestCancel)
 $ErrorActionPreference='Stop'
 if($TestCancel -and !$TestHandshake){throw 'TestCancel requires TestHandshake'}
 $exe=Join-Path $PSScriptRoot 'WhereError.exe'
@@ -14,8 +14,18 @@ if(!$TestHandshake){
     }
     if(!(Test-Path -LiteralPath $installed -PathType Leaf)){throw 'Existing installation required'}
 }
+function Measure-WhereErrorStage([string]$Label,[int]$Rounds){
+    Write-Output "120 Hz stage $Label"
+    $vars=@{WE_LIGHT_ONLY='1';WE_FRAMES='1200';WE_CLOCKS='1';WE_HZ='120';WE_ROUNDS=[string]$Rounds}
+    $old=@{}
+    try{
+        foreach($k in $vars.Keys){$old[$k]=[Environment]::GetEnvironmentVariable($k);[Environment]::SetEnvironmentVariable($k,$vars[$k])}
+        python (Join-Path $PSScriptRoot 'tests\RenderLive.py')
+        if($LASTEXITCODE){throw '120 Hz benchmark failed'}
+    }finally{foreach($k in $old.Keys){[Environment]::SetEnvironmentVariable($k,$old[$k])}}
+}
 $worker={
-    param($key,$exe,$installed,$test)
+    param($key,$exe,$installed,$test,$stages)
     $ErrorActionPreference='Stop'
     function Get-ImageDigest([IO.Stream]$stream){
         $sha=[Security.Cryptography.SHA256]::Create()
@@ -26,6 +36,10 @@ $worker={
     try{
         $ready=[Threading.EventWaitHandle]::OpenExisting($key+'.ready')
         $done=[Threading.EventWaitHandle]::OpenExisting($key+'.done')
+        if($stages){
+            $sensors=[Threading.EventWaitHandle]::OpenExisting($key+'.sensors')
+            $resume=[Threading.EventWaitHandle]::OpenExisting($key+'.resume')
+        }
         $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting($key,[IO.MemoryMappedFiles.MemoryMappedFileRights]::Read)
         $view=$map.CreateViewAccessor(0,32,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
         if(!$test){
@@ -55,6 +69,11 @@ $worker={
                 finally{$copy.Dispose()}
             }
         }finally{$lock.Dispose()}
+        if($stages){
+            if(!$test){Start-Service -Name WhereErrorSensors}
+            [void]$sensors.Set()
+            [void]$resume.WaitOne(75000)
+        }
     }finally{
         if($restart){Start-Service -Name WhereError}
     }
@@ -62,12 +81,14 @@ $worker={
 $key='Local\WhereError.Upgrade.'+[guid]::NewGuid().ToString('N')
 $ready=[Threading.EventWaitHandle]::new($false,'ManualReset',$key+'.ready')
 $done=[Threading.EventWaitHandle]::new($false,'ManualReset',$key+'.done')
+$sensors=[Threading.EventWaitHandle]::new($false,'ManualReset',$key+'.sensors')
+$resume=[Threading.EventWaitHandle]::new($false,'ManualReset',$key+'.resume')
 $map=[IO.MemoryMappedFiles.MemoryMappedFile]::CreateNew($key,32)
 $view=$map.CreateViewAccessor()
 $helper=$null
 $wasTray=Get-Process WhereError -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $installed}
 try{
-    $cmd='& {'+$worker.ToString()+"} '"+$key+"' '"+$exe.Replace("'","''")+"' '"+$installed.Replace("'","''")+"' $([int]$TestHandshake.IsPresent)"
+    $cmd='& {'+$worker.ToString()+"} '"+$key+"' '"+$exe.Replace("'","''")+"' '"+$installed.Replace("'","''")+"' $([int]$TestHandshake.IsPresent) $([int]$ProbeStages.IsPresent)"
     $params=@{FilePath="$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe";WindowStyle='Hidden';PassThru=$true
         ArgumentList=@('-NoProfile','-EncodedCommand',[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd)))}
     if(!$TestHandshake){$params.Verb='RunAs'}
@@ -78,24 +99,40 @@ try{
     }
     if(!$TestHandshake){
         & (Join-Path $PSScriptRoot 'build.ps1') -NewVersion
-        if($Measure120Hz){
-            $vars=@{WE_LIGHT_ONLY='1';WE_FRAMES='1200';WE_CLOCKS='1';WE_HZ='120';WE_ROUNDS='4'}
-            $old=@{}
+        if($ProbeStages){
+            Measure-WhereErrorStage 'off-1' 2
+            $probe=Start-Process -FilePath $exe -ArgumentList '--tray' -WindowStyle Hidden -PassThru
             try{
-                foreach($k in $vars.Keys){$old[$k]=[Environment]::GetEnvironmentVariable($k);[Environment]::SetEnvironmentVariable($k,$vars[$k])}
-                python (Join-Path $PSScriptRoot 'tests\RenderLive.py')
-                if($LASTEXITCODE){throw '120 Hz benchmark failed'}
-            }finally{foreach($k in $old.Keys){[Environment]::SetEnvironmentVariable($k,$old[$k])}}
-        }
+                Start-Sleep -Seconds 2
+                if($probe.HasExited){throw 'Tray did not start'}
+                Measure-WhereErrorStage 'tray' 2
+                $probe.Refresh()
+                "Tray private bytes "+$probe.PrivateMemorySize64
+            }finally{
+                if(!$probe.HasExited){Stop-Process -InputObject $probe;[void]$probe.WaitForExit(5000)}
+            }
+            Measure-WhereErrorStage 'off-2' 2
+        }elseif($Measure120Hz){Measure-WhereErrorStage 'off' 4}
     }
     if(!$TestCancel){
         $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
         [byte[]]$bytes=foreach($i in 0..31){[Convert]::ToByte($hash.Substring(2*$i,2),16)}
         $view.WriteArray(0,$bytes,0,32)
+        if($ProbeStages){
+            [void]$done.Set()
+            $timer.Restart()
+            while(!$sensors.WaitOne(500)){
+                if($helper.HasExited -or $timer.Elapsed.TotalSeconds -gt 90){throw 'Sensor stage unavailable'}
+            }
+            if(!$TestHandshake){
+                Start-Sleep -Seconds 5
+                Measure-WhereErrorStage 'sensors' 2
+            }
+        }
     }
 }finally{
-    [void]$done.Set()
-    $view.Dispose();$map.Dispose();$ready.Dispose();$done.Dispose()
+    [void]$done.Set();[void]$resume.Set()
+    $sensors.Dispose();$resume.Dispose();$view.Dispose();$map.Dispose();$ready.Dispose();$done.Dispose()
     if($helper){
         $helper.WaitForExit()
         if(!$TestHandshake -and $wasTray -and !(Get-Process WhereError -ErrorAction SilentlyContinue|Where-Object {$_.Path -eq $installed})){

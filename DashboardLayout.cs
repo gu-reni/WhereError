@@ -63,6 +63,7 @@ internal sealed partial class Dashboard {
     OverviewBanner healthSummary,latestIncident;
     OverviewMetric cpuCard,gpuCard,countCard;
     Label historyCount;
+    readonly WeekStrip[] week={new WeekStrip("稳定性日历"),new WeekStrip("游戏卡顿"),new WeekStrip("设备异常")};
     Panel recentList;
     readonly IncidentButton[] rows=new IncidentButton[8];
     string latestIncidentPath;
@@ -100,7 +101,7 @@ internal sealed partial class Dashboard {
     void BuildOverview(TableLayoutPanel body){
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        foreach(int height in new[]{76,136,48,0,72})
+        foreach(int height in new[]{76,208,48,0,72})
             body.RowStyles.Add(height==0?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,height));
         detail.AutoSize=true;detail.Dock=DockStyle.Fill;detail.Margin=new Padding(0,0,0,8);
         body.Controls.Add(detail,0,0);
@@ -115,15 +116,20 @@ internal sealed partial class Dashboard {
         tips.SetToolTip(gpuCard,"85 °C 起提示偏高，仅供参考。热限制状态来自显卡报告的标志。");
         countCard.Cursor=Cursors.Hand;countCard.Click+=(o,e)=>ShowCoverage();
         tips.SetToolTip(countCard,"点击查看帧采样覆盖和记录自检。柱状图显示近 5 分钟各时段采到的最多指标数。进度条为当前指标数相对峰值的比例。");
-        var cards=EqualCards(cpuCard,gpuCard,countCard);body.Controls.Add(cards,0,2);
+        var cards=EqualCards(cpuCard,gpuCard,countCard);
+        var brief=EqualCards(week[0],week[1],week[2]);brief.Margin=new Padding(0,0,0,10);
+        week[0].Click+=(o,e)=>OpenInsights();week[1].Click+=(o,e)=>OpenInsights(1);week[2].Click+=(o,e)=>OpenInsights(5);
+        var summary=Grid(1);summary.AutoSize=false;summary.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        summary.RowStyles.Add(new RowStyle(SizeType.Percent,34));summary.RowStyles.Add(new RowStyle(SizeType.Percent,66));
+        summary.Controls.Add(brief,0,0);summary.Controls.Add(cards,0,1);body.Controls.Add(summary,0,2);
         Action scaleHome=()=>{
             body.SuspendLayout();
             int row=1;
-            foreach(int height in new[]{76,136,48,0,72}){
+            foreach(int height in new[]{76,208,48,0,72}){
                 if(height!=0)body.RowStyles[row].Height=UiTheme.Px(this,height);
                 row++;
             }
-            foreach(var grid in new[]{alerts,cards})
+            foreach(var grid in new[]{alerts,cards,brief})
                 for(int i=1;i<grid.ColumnCount;i+=2)grid.ColumnStyles[i].Width=UiTheme.Px(this,12);
             body.ResumeLayout(true);
         };

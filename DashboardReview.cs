@@ -17,7 +17,7 @@ internal sealed partial class Dashboard {
             Padding=new Padding(22),AutoScaleMode=AutoScaleMode.Dpi,AutoScaleDimensions=new SizeF(96,96),
             StartPosition=FormStartPosition.CenterParent,ForeColor=Theme.TextPrimary,BackColor=Theme.CanvasBg};
     }
-    internal Form RecapWindow(string root,ProblemFact f,bool live,Recap preview=null){
+    internal Form RecapWindow(string root,ProblemFact f,bool live,Recap preview=null,ProblemFact[] earlier=null){
         var t=Theme;var view=ReviewShell("故障复盘");
         view.Size=new Size(1080,Math.Min(800,Screen.FromControl(this).WorkingArea.Height));
         var data=preview??new Recap(f);
@@ -30,7 +30,7 @@ internal sealed partial class Dashboard {
         var cursor=new Label{Dock=DockStyle.Bottom,Height=28,TextAlign=ContentAlignment.MiddleCenter,ForeColor=t.TextMuted,Text="正在读取现场…"};
         var graph=new ReviewGraph{TabStop=true,Dock=DockStyle.Fill,BackColor=t.Surface,AccessibleName="事发前五分钟至后一分钟。左右键移动，回车回到故障点"};
         var chartTitle=new Label{Dock=DockStyle.Top,Font=label,Height=29,Text="现场回放     /     峰值对照",ForeColor=t.TextPrimary};
-        bool ready=false;double selected=0;
+        bool ready=false,zoom=false;double selected=0;
         graph.Paint+=(o,e)=>{
             if(!ready)return;
             var g=e.Graphics;int w=graph.Width,h=graph.Height;
@@ -38,11 +38,12 @@ internal sealed partial class Dashboard {
             using(var cpu=new SolidBrush(t.AccentTeal))using(var mem=new SolidBrush(t.AccentBlue))using(var muted=new SolidBrush(t.TextMuted)){
                 g.DrawString("CPU    "+data.Compare(Recap.Cpu),label,cpu,0,0);
                 g.DrawString("内存提交率    "+data.Compare(Recap.Memory),label,mem,w*.55f,0);
-                data.Plot(g,new Rectangle(4,30,w-8,h-57),t.Border,t.AccentTeal,t.AccentBlue,t.Warn);
-                for(int i=0;i<5;i++)g.DrawString("−"+(5-i)+" min",Font,muted,i*(w-8)/6,h-24);
-                g.DrawString("故障点",Font,muted,5*(w-8)/6-18,h-24);
+                data.Plot(g,new Rectangle(4,30,w-8,h-57),t.Border,t.AccentTeal,t.AccentBlue,t.Warn,zoom);
+                if(zoom)g.DrawString("−60 s",Font,muted,0,h-24);
+                else for(int i=0;i<5;i++)g.DrawString("−"+(5-i)+" min",Font,muted,i*(w-8)/6,h-24);
+                g.DrawString("故障点",Font,muted,(zoom?(w-8)/2:5*(w-8)/6)-18,h-24);
                 if(selected!=0 || graph.Focused)using(var pen=new Pen(t.TextMuted)){
-                    int x=4+(int)((w-8)*(selected+300)/360);
+                    int x=4+(int)((w-8)*(selected+(zoom?60:300))/(zoom?120:360));
                     g.DrawLine(pen,x,30,x,h-27);
                 }g.DrawString("+60 s",Font,muted,w-54,h-24);
             }
@@ -51,13 +52,13 @@ internal sealed partial class Dashboard {
         string hint="";
         Action<double> seek=position=>{
             if(!ready || data.points.Count==0)return;
-            double seconds=selected=Math.Max(-300,Math.Min(60,position));graph.Invalidate();
+            double seconds=selected=Math.Max(zoom?-60:-300,Math.Min(60,position));graph.Invalidate();
             var s=data.points.OrderBy(x=>Math.Abs((x.utc-f.occurred)/1e7-seconds)).First();
             double offset=(s.utc-f.occurred)/1e7;
             Func<string,string> value=key=>{var n=Recap.Value(s,key);return n.HasValue?n.Value.ToString("0.##")+"%":"—";};
             var gpu=EvidenceReview.Gpu(s);cursor.Text=Math.Abs(offset-seconds)>4?"此处没有可用样本":offset.ToString("+0.0;-0.0;0")+" 秒     CPU  "+value(Recap.Cpu)+"     内存提交率  "+value(Recap.Memory)+"     GPU  "+(gpu.HasValue?gpu.Value.ToString("0.#")+"%":"—")+"     DPC  "+value(Recap.Dpc)+"     ISR  "+value(Recap.Isr);
         };
-        graph.MouseMove+=(o,e)=>seek(360.0*(e.X-4)/Math.Max(1,graph.Width-8)-300);
+        graph.MouseMove+=(o,e)=>seek((zoom?120.0:360.0)*(e.X-4)/Math.Max(1,graph.Width-8)-(zoom?60:300));
         graph.MouseDown+=(o,e)=>graph.Focus();
         graph.KeyDown+=(o,e)=>{
             if(e.KeyCode==Keys.Left || e.KeyCode==Keys.Right || e.KeyCode==Keys.Enter){
@@ -97,7 +98,10 @@ internal sealed partial class Dashboard {
                 if(!view.IsDisposed){details.Text=report+"\r\n\r\n"+details.Text;details.Select(0,0);}
             }catch(Exception){if(!view.IsDisposed){details.Text="未能读取小转储，请检查访问权限和调试组件。\r\n"+details.Text;mini.Enabled=true;}}
         };
-        bar.Controls.AddRange(new Control[]{export,Command("保存匿名长图",()=>save(false)),mini,
+        var zoomButton=Command("聚焦前后 60 秒",()=>{});
+        zoomButton.Name="zoomReview";
+        zoomButton.Click+=(o,e)=>{zoom=!zoom;zoomButton.Text=zoom?"回到六分钟":"聚焦前后 60 秒";seek(0);graph.Invalidate();};
+        bar.Controls.AddRange(new Control[]{zoomButton,export,Command("保存匿名长图",()=>save(false)),mini,
             Command("离线手册",()=>{using(var guide=Handbook(f))guide.ShowDialog(view);}),Command("记录依据",()=>MessageBox.Show(view,f.source+"\r\n"+f.gap+"\r\n"+f.Next,"记录依据"))});
         bar.Enabled=false;
         view.Controls.AddRange(new Control[]{sheet,card,intro,top,bar});
@@ -105,7 +109,8 @@ internal sealed partial class Dashboard {
             try{
                 if(preview==null)await Task.Run(()=>data.Load(root,live));
                 if(view.IsDisposed)return;
-                var clues=EvidenceReview.Rank(data);
+                var clues=preview==null?await Task.Run(()=>CaseReview.Load(root,data,earlier)):CaseReview.Combine(data,new Recap[0]);
+                if(view.IsDisposed)return;
                 choose.SelectedIndexChanged+=(a,b)=>{if(choose.SelectedIndex>=0)explain.Text=clues[choose.SelectedIndex].Body;};
                 foreach(var clue in clues)choose.Items.Add(clue.Caption);
                 choose.SelectedIndex=0;choose.TabIndex=0;graph.TabIndex=0;

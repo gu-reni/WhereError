@@ -131,6 +131,10 @@ internal sealed class SensorService : ServiceBase {
             string key;
             if(sensorKeys==null)sensorKeys=new Dictionary<ISensor,string>();
             if(!sensorKeys.TryGetValue(sensor,out key)){
+                // The application keeps a bounded journal and reads only the latest sensor value.
+                #if !ARCHITECTURE
+                sensor.ValuesTimeWindow=TimeSpan.Zero;
+#endif
                 if(sensorKeys.Count>=512)sensorKeys.Clear();
                 sensorKeys[sensor]=key=hardware.Name+" | "+sensor.Identifier+" | "+sensor.Name+" "+sensor.SensorType;
             }
@@ -187,7 +191,14 @@ internal sealed class SensorService : ServiceBase {
     }
     // Only the recorder's single reader reuses a verified packet between hardware refreshes.
     internal sealed class Reader {
-        string checksum;
+        string checksum,priorJson;
+        TrafficWindow priorWindow;
+        internal TrafficWindow Traffic(string text){
+            if(priorJson==text)return priorWindow;
+            var value=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<TrafficWindow>(text);
+            if(text.Length<=16384){priorWindow=value;priorJson=text;}
+            return value;
+        }
         Sample previous;
         byte[] buffer;
         internal Sample Read(MemoryMappedViewAccessor view,int count){
@@ -202,7 +213,7 @@ internal sealed class SensorService : ServiceBase {
         Sample Decode(byte[] packet,int count){
             if(count<46)return null;
             if(SensorWire.Binary(packet)){
-                var value=SensorWire.Unpack(packet,count,ref checksum,previous);
+                var value=SensorWire.Unpack(packet,count,ref checksum,previous,this);
                 if(value!=null)previous=value;
                 return value;
             }
