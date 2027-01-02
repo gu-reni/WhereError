@@ -73,6 +73,22 @@ internal static class Architecture {
         Private();long initial=Private();
         if(mode.EndsWith("-host"))Host(mode=="forms-host");
         else if(mode=="sensors")Sensors();
+        else if(mode=="gpu"){
+            var pc=new LibreHardwareMonitor.Hardware.Computer{IsGpuEnabled=true};
+            try{
+                pc.Open();
+                foreach(int gap in new[]{0,700,0,0,700,700,0}){
+                    System.Threading.Thread.Sleep(850);
+                    var clock=System.Diagnostics.Stopwatch.StartNew();
+                    var sample=SensorService.Capture(pc);
+                    double capture=clock.Elapsed.TotalMilliseconds;
+                    System.Threading.Thread.Sleep(gap);
+                    var data=new System.Collections.Generic.Dictionary<string,double>();
+                    clock.Restart();Hardware.Nvidia.Read(data);
+                    Console.WriteLine("Gap {0} capture {1:F2} read {2:F2} metrics {3}/{4}",gap,capture,clock.Elapsed.TotalMilliseconds,sample.metrics.Count,data.Count);
+                }
+            }finally{pc.Close();}
+        }
         else if(mode.StartsWith("server-")){
             using(var stop=new System.Threading.ManualResetEvent(false))
             using(var ready=new System.Threading.ManualResetEvent(false))

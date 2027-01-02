@@ -17,6 +17,7 @@ internal sealed class HistoryInsights {
     internal GamePerformance[] games=new GamePerformance[0];
     internal ProblemFact[] facts=new ProblemFact[0];
     internal readonly List<Tracking.Mark> fixes=new List<Tracking.Mark>();
+    internal readonly List<string> deviceAlerts=new List<string>();
     internal string devices="暂无设备趋势。";
     internal string resources,network,warning="";
     internal string folder;
@@ -79,7 +80,7 @@ internal sealed class HistoryInsights {
         var findings=GuiGrowth.Findings(local).ToArray();
         b.AppendLine(findings.Length==0?"暂无达到条件的记录。":string.Join("\r\n",findings));
         resources=b.AppendLine("同一前台进程约每分钟至多观察一次，需要连续 11 个有效样本。受保护进程或缺失版本可能无法读取。").ToString();
-        try{devices=DeviceTrend.Report(DeviceTrend.Read(root),now)+"\r\n\r\n"+string.Join("\r\n",RiskReview.Storage(root).Take(8));}
+        try{devices=DeviceTrend.Report(DeviceTrend.Read(root),now,deviceAlerts)+"\r\n\r\n"+string.Join("\r\n",RiskReview.Storage(root).Take(8));}
         catch(Exception){devices="设备趋势记录暂不可读。";}
         network=live?LinkReview.Report(root,now):"离线示例";
     }

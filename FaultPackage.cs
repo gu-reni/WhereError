@@ -200,7 +200,7 @@ internal static class FaultPackage {
                         using(var loaded=Image.FromStream(stream))bitmap=new Bitmap(loaded);
                         var picture=new PictureBox{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Image=bitmap};
                         picture.Disposed+=(s,e)=>bitmap.Dispose();page.Controls.Add(picture);
-                    }else page.Controls.Add(new TextBox{Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,WordWrap=false,ScrollBars=ScrollBars.Both,Text=Utf8.GetString(files[name]).TrimStart('\ufeff')});
+                    }else page.Controls.Add(new ReportPane(new TextBox{Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,WordWrap=false,ScrollBars=ScrollBars.Both,Text=Utf8.GetString(files[name]).TrimStart('\ufeff')}));
                 }
             };
             hide.CheckedChanged+=(s,e)=>refresh();

@@ -8,6 +8,7 @@ using System.Windows.Forms;
 internal sealed class ReportReader : UserControl {
     readonly UiTheme theme;
     readonly RichTextBox text;
+    readonly ReportPane pane;
     readonly Label summary;
     readonly ListBox outline;
     readonly Font titleFont=UiTheme.Type(19,true),headingFont=UiTheme.Type(15,true),bodyFont=UiTheme.Type(14);
@@ -28,13 +29,13 @@ internal sealed class ReportReader : UserControl {
         outline.SelectedIndexChanged+=(o,e)=>{
             int i=outline.SelectedIndex;
             if(updating || i<0 || i>=starts.Count)return;
-            text.Select(starts[i],0);text.ScrollToCaret();
+            pane.Jump(starts[i]);text.Select(starts[i],0);text.ScrollToCaret();
         };
         rail.Controls.Add(outline);
         var page=new Panel{Dock=DockStyle.Fill,BackColor=t.Surface,Padding=new Padding(23,17,10,15)};
         text=new RichTextBox{Dock=DockStyle.Fill,Name="formattedReport",ReadOnly=true,DetectUrls=false,BorderStyle=BorderStyle.None,
             BackColor=t.Surface,ForeColor=t.TextSecondary,Font=bodyFont,AccessibleName=heading,ScrollBars=RichTextBoxScrollBars.Vertical};
-        page.Controls.Add(text);Controls.Add(page);Controls.Add(rail);Controls.Add(top);
+        pane=new ReportPane(text);page.Controls.Add(pane);Controls.Add(page);Controls.Add(rail);Controls.Add(top);
         Resize+=(o,e)=>LayoutRail();
         SetReport(value);
     }

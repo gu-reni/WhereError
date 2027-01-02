@@ -21,6 +21,7 @@ public sealed class FrameScene {
     public long baselineFrom {get;set;}
     public double peakMs {get;set;}
     public int[] intervalsUs {get;set;}
+    public int[] spikes {get;set;}
     public int[] slowUs {get;set;}
     public long durationUs {get;set;}
     public bool concentrated {get;set;}
@@ -144,6 +145,7 @@ internal static class ProcessTraffic {
         var tail=new int[Math.Min(n,96)];
         for(int i=0;i<tail.Length;i++)tail[i]=(int)Math.Round(sorted[n-1-i]*1000);
         scene.slowUs=tail;
+        scene.spikes=FrameBreakdown.Measure(stamps);
     }
     internal static string FrameEvidence(List<long> stamps){
         long start,end;return FrameEvidence(stamps,false,out start,out end);
@@ -352,7 +354,7 @@ internal static class ProcessTraffic {
             }}catch(ArgumentException){}catch(InvalidOperationException){}catch(Win32Exception){}
         }
         if(result.frameEvidence==null){
-            if(uncertain){if(scene.state!=Edge)scene.state="有效帧不足";scene.gameStart=0;scene.intervalsUs=null;scene.slowUs=null;scene.durationUs=0;scene.pagingState=scene.processState=0;}
+            if(uncertain){if(scene.state!=Edge)scene.state="有效帧不足";scene.gameStart=0;scene.intervalsUs=null;scene.slowUs=null;scene.spikes=null;scene.durationUs=0;scene.pagingState=scene.processState=0;}
             else if(control!=null){
                 result.comparison=comparison.Observe(control);
                 result.updates=comparison.LaterAll(control);result.controlFor=control.incident;

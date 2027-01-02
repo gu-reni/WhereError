@@ -22,10 +22,7 @@ internal sealed partial class Dashboard {
     static DateTimePicker ClockPicker(){
         return new DateTimePicker{Format=DateTimePickerFormat.Custom,CustomFormat="yyyy-MM-dd HH:mm",Width=185,Margin=new Padding(0,5,10,4)};
     }
-    static TextBox OutputBox(){
-        return new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.None,
-            BackColor=Color.White,ForeColor=charcoal,Font=new Font("Microsoft YaHei UI",11)};
-    }
+    static ReportPane OutputBox(){return new ReportPane();}
     static FlowLayoutPanel Toolbar(){
         return new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,Padding=new Padding(0,4,0,12),WrapContents=true};
     }
@@ -38,7 +35,7 @@ internal sealed partial class Dashboard {
         }
         page.Controls.Add(toolbar);tabs.TabPages.Add(page);return page;
     }
-    static async void Compute(TextBox output,Func<string> read){
+    static async void Compute(ReportPane output,Func<string> read){
         if(output.Tag!=null)return;
         output.Tag=true;output.Text="正在读取本机记录…";
         try{

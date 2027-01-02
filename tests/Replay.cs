@@ -1076,8 +1076,10 @@ internal sealed partial class Dashboard {
             File.WriteAllText(marker,"25");
             if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 25");
             File.WriteAllText(marker,"26");
-            if(!App.SetupCurrent(marker))throw new Exception("v3.5 reinstall loop");
-            Console.WriteLine("PASS v3.5 release marker distinguishes v3.4");
+            if(App.SetupCurrent(marker))throw new Exception("upgrade skipped from revision 26");
+            File.WriteAllText(marker,"27");
+            if(!App.SetupCurrent(marker))throw new Exception("v3.6 reinstall loop");
+            Console.WriteLine("PASS v3.6 release marker distinguishes v3.5");
             long end=DateTime.UtcNow.Ticks;
             var file=Path.Combine(root,"01.log");
             Func<int,int,string> line=(seconds,temp)=>Recorder.Encode(new Sample{utc=end-seconds*TimeSpan.TicksPerSecond,
@@ -1154,7 +1156,7 @@ internal sealed partial class Dashboard {
             ReadReport(path,false);
             using(var view=OwnedForms.Single()){
                 var tab=view.Controls.OfType<TabControl>().Single().SelectedTab;
-                if(tab.Text!="重启前现场" || !tab.Controls.OfType<TextBox>().Single().Text.Contains("DemoGame"))throw new Exception("scene tab not visible");
+                if(tab.Text!="重启前现场" || !tab.Controls.OfType<ReportPane>().Single().Text.Contains("DemoGame"))throw new Exception("scene tab not visible");
             }
             Console.WriteLine("PASS machine report opens directly on the saved game scene");
         }finally{File.Delete(path);}
@@ -1191,7 +1193,7 @@ internal sealed partial class Dashboard {
             ReadReport(ReportFiles.Reports(root).Single(ApplicationIncident.FileKind),false);
             using(var view=OwnedForms.Single()){
                 var tabs=view.Controls.OfType<TabControl>().Single();
-                var box=tabs.SelectedTab.Controls.OfType<TextBox>().Single();
+                var box=tabs.SelectedTab.Controls.OfType<ReportPane>().Single();
                 var list=tabs.SelectedTab.Controls.OfType<Panel>().Single().Controls.OfType<ListBox>().Single();
                 var wait=Stopwatch.StartNew();
                 while(list.Items.Count<2 && wait.ElapsedMilliseconds<3000){Application.DoEvents();Thread.Sleep(10);}
@@ -1310,7 +1312,7 @@ internal sealed partial class Dashboard {
         toolbar.Controls.OfType<ComboBox>().First().SelectedItem="黑屏后恢复";
         toolbar.Controls.OfType<DateTimePicker>().Single().Value=recovery.ToLocalTime();
         toolbar.Controls.OfType<TextBox>().Single().Text="ExampleGame.exe";
-        var box=tabs.SelectedTab.Controls.OfType<RoundedPanel>().Single().Controls.OfType<TextBox>().Single();
+        var box=tabs.SelectedTab.Controls.OfType<RoundedPanel>().Single().Controls.OfType<ReportPane>().Single();
         var display=new Fact{provider="Display",id=4101,time=recovery};
         box.Text=SymptomReport.Analyze("黑屏后恢复",recovery.ToLocalTime(),root,"ExampleGame.exe",Health.Describe(display));
         box.Select(0,0);Application.DoEvents();CaptureRelease(this,Path.Combine(output,"display.png"));
@@ -1392,7 +1394,7 @@ internal sealed partial class Dashboard {
         var bar=tabs.SelectedTab.Controls.OfType<FlowLayoutPanel>().Single();
         bar.Controls.OfType<DateTimePicker>().Single().Value=at.AddSeconds(30);
         bar.Controls.OfType<TextBox>().Single().Text="ExampleGame.exe";
-        var box=tabs.SelectedTab.Controls.OfType<RoundedPanel>().Single().Controls.OfType<TextBox>().Single();
+        var box=tabs.SelectedTab.Controls.OfType<RoundedPanel>().Single().Controls.OfType<ReportPane>().Single();
         box.Text=SymptomReport.Analyze("游戏卡顿",at.AddSeconds(30),root,"ExampleGame.exe","该时段没有匹配的系统变更或异常记录。");
         box.Select(0,0);Application.DoEvents();
         CaptureRelease(this,Path.Combine(output,"symptoms.png"));
@@ -1400,10 +1402,10 @@ internal sealed partial class Dashboard {
         using(var dialog=OwnedForms.Single()){
             var tab=dialog.Controls.OfType<TabControl>().Single().SelectedTab;
             var watch=Stopwatch.StartNew();
-            while(!tab.Controls.OfType<TextBox>().Single().Text.Contains("2/3") && watch.ElapsedMilliseconds<5000){
+            while(!tab.Controls.OfType<ReportPane>().Single().Text.Contains("2/3") && watch.ElapsedMilliseconds<5000){
                 Application.DoEvents();Thread.Sleep(10);
             }
-            if(!tab.Controls.OfType<TextBox>().Single().Text.Contains("2/3"))throw new Exception("Missing crash history");
+            if(!tab.Controls.OfType<ReportPane>().Single().Text.Contains("2/3"))throw new Exception("Missing crash history");
             dialog.ClientSize=new Size(1040,666);Application.DoEvents();
             CaptureRelease(dialog,Path.Combine(output,"crashes.png"));
         }

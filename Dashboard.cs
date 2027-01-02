@@ -271,7 +271,7 @@ internal sealed partial class Dashboard : Form {
                 }else if(network){
                     var intro=new TabPage(stutter?"卡顿诊断":"简单分析"){BackColor=Color.White,Padding=new Padding(22)};
                     brief=new TextBox{ReadOnly=true,Multiline=true,BorderStyle=BorderStyle.None,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,Dock=DockStyle.Fill,ForeColor=charcoal,Font=new Font(Font.FontFamily,12),Text=ReportBrief.Read(box.Text,network)};
-                    intro.Controls.Add(brief);tabs.TabPages.Add(intro);original.Text="详细报告";
+                    intro.Controls.Add(new ReportPane(brief));tabs.TabPages.Add(intro);original.Text="详细报告";
                 }
                 var reading=new TabPage("阅读视图");
                 ReportReader formatted=null;
@@ -289,12 +289,12 @@ internal sealed partial class Dashboard : Form {
                     string comparison=sections.Length==2?"近期异常重启对比"+sections[1].Split(new[]{"—— 上次运行报告快照","上次会话软件事件索引"},StringSplitOptions.None)[0]:
                         Analysis.CompareReboots(Path.GetDirectoryName(path),path,box.Text);
                     var comparisonPage=new TabPage("重启对比");
-                    comparisonPage.Controls.Add(new TextBox{Text=comparison.Trim(),Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,Font=Font});
+                    comparisonPage.Controls.Add(new ReportPane(new TextBox{Text=comparison.Trim(),Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,ScrollBars=ScrollBars.Vertical,BackColor=Color.White,Font=Font}));
                     var scenePage=new TabPage("重启前现场");
                     int begin=box.Text.IndexOf(Analysis.SceneTitle,StringComparison.Ordinal);
                     string scene="旧版报告没有记录前台应用。请查看故障曲线和重启对比。";
                     if(begin>=0)scene=box.Text.Substring(begin).Split(new[]{"\r\n\r\n","\n\n"},2,StringSplitOptions.None)[0];
-                    scenePage.Controls.Add(new TextBox{Text=scene,ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,Font=Font,BackColor=Color.White});
+                    scenePage.Controls.Add(new ReportPane(new TextBox{Text=scene,ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,Font=Font,BackColor=Color.White}));
                     if(begin>=0)tabs.TabPages.Add(scenePage);
                     tabs.TabPages.Add(graph);tabs.TabPages.Add(comparisonPage);
                     if(begin<0)tabs.TabPages.Add(scenePage);

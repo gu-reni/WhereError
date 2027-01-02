@@ -36,7 +36,7 @@ internal sealed partial class Dashboard {
             var index=new RecentProblems(root);index.Load(root,64,false);
             var f=index.Groups(false).First()[0];
             using(var page=new Dashboard(false,true)){
-                if(Path.GetFileName(output)=="v3.5"){
+                if(Path.GetFileName(output)=="v3.5" || Path.GetFileName(output)=="v3.6"){
                     var day=start.ToLocalTime().Date;
                     var sample=InsightsReplay.Demo(day);
                     page.Theme=UiTheme.DarkMode;
@@ -45,6 +45,11 @@ internal sealed partial class Dashboard {
                     var games=page.InsightsWindow(root,root,sample,day,1);games.Owner=page;
                     ExampleShot(games,output,"game",()=>games.Controls.Find("insightDetails",true).Single().Text.Contains("采样概览"));
                     page.Theme=UiTheme.LightMode;
+                    if(Path.GetFileName(output)=="v3.6"){
+                        sample.devices="硬件趋势   /   前七天 → 最近七天\r\n\r\n01   CPU 温度    负载 40–59%\r\n中位读数   58 °C → 62 °C    样本 37 / 44\r\n\r\n02   GPU 温度    负载 60–79%\r\n中位读数   65 °C → 74 °C    样本 24 / 28\r\n同负载区间温度升高，复测时核对环境、通风和频率。";
+                        var trends=page.InsightsWindow(root,root,sample,day,5);trends.Owner=page;
+                        ExampleShot(trends,output,"trend",()=>trends.Controls.Find("insightDetails",true).Single().Text.Contains("趋势"));
+                    }
                     page.startHidden=false;page.EnsureSurface();page.homeDue=DateTime.MaxValue;page.ClientSize=new Size(1210,830);
                     page.ShowInTaskbar=false;page.Location=new Point(-8000,0);page.StartPosition=FormStartPosition.Manual;
                     page.Show();page.refresh.Stop();Application.DoEvents();

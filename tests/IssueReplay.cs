@@ -41,7 +41,7 @@ internal static class IssueReplay {
             using(var preview=page.IssueWindow(files,false)){
                 foreach(var form in new[]{read,preview}){
                     form.Opacity=0;form.ShowInTaskbar=false;form.Show(page);Application.DoEvents();
-                    var text=(TextBox)form.Controls.Find("issueText",true).Single();
+                    var text=(ReportPane)form.Controls.Find("issueText",true).Single();
                     Check(text.ReadOnly && text.Text==view && text.Height>100 && form.Controls.Find("saveIssue",true).Length==(form==read?0:1),"issue window content and actions "+form.Text);
                     form.Close();
                 }

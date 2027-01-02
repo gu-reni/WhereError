@@ -63,12 +63,18 @@ internal static class GamePulse {
         var path=SymptomReport.Session(root,r.at);
         if(path==null)return "该窗口的系统日志未保留。";
         var samples=new List<Sample>();
-        StutterReports.ReadWindow(r.at.AddMilliseconds(-r.ms),r.at,path,samples,new List<FrameScene>());
+        var scenes=new List<FrameScene>();
+        StutterReports.ReadWindow(r.at.AddMilliseconds(-r.ms),r.at,path,samples,scenes);
+        var match=scenes.FirstOrDefault(s=>s.to==r.at.Ticks && s.app==r.name && s.focusSince==r.focus && s.gameStart.ToString()==r.session);
+        string timing=FrameBreakdown.Describe(match==null?null:match.spikes);
+        try{timing+="同期网络　"+StutterReports.NetworkWindow(r.at.AddMilliseconds(-r.ms),r.at,System.IO.Path.Combine(root,NetworkMonitor.ReportName));}
+        catch(System.IO.IOException){timing+="网络记录不可读。\r\n";}
+        catch(UnauthorizedAccessException){timing+="网络记录权限不足。\r\n";}
         var points=samples.Where(x=>x.metrics!=null).ToArray();
-        if(points.Length==0)return "窗口内没有可用的系统样本。";
+        if(points.Length==0)return timing+"窗口内没有可用的系统样本。";
         Func<double?,string> percent=n=>n.HasValue?n.Value.ToString("0.#")+"%":"—";
         var temp=points.Select(s=>Metrics.TemperatureValue(s.metrics,false)).Where(x=>x>0 && x<=150).DefaultIfEmpty(0).Max();
-        return "窗口内整机峰值   /   "+points.Length+" 个采样点\r\nCPU "+percent(points.Max(s=>Recap.Value(s,Recap.Cpu)))+
+        return timing+"窗口内整机峰值   /   "+points.Length+" 个采样点\r\nCPU "+percent(points.Max(s=>Recap.Value(s,Recap.Cpu)))+
             "   GPU "+percent(points.Select(EvidenceReview.Gpu).Max())+"   提交率 "+percent(points.Max(s=>Recap.Value(s,Recap.Memory)))+
             "\r\nDPC "+percent(points.Max(s=>Recap.Value(s,Recap.Dpc)))+"   GPU 温度 "+(temp>0?temp.ToString("0.#")+" °C":"—")+
             "\r\n各项峰值可能出现在不同采样点，不能据此认定阻塞来源。";

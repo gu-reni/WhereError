@@ -400,6 +400,10 @@ internal sealed class StutterReports {
         }
         if((to-cursor).TotalSeconds>8)b.AppendLine("系统采样缺口　"+Local(cursor.Ticks)+" 至 "+Local(to.Ticks));
         b.Append(FrameCoverage(scenes,from,to)).AppendLine("网络探测");
+        return b.Append(NetworkWindow(from,to,networkPath)).ToString();
+    }
+    internal static string NetworkWindow(DateTime from,DateTime to,string networkPath){
+        var b=new StringBuilder();
         bool seen=false,include=false,hasNetwork=false;
         if(File.Exists(networkPath))foreach(string line in RunReports.Read(networkPath).Split('\n')){
             if(line.StartsWith("近期时间线")){seen=true;continue;}

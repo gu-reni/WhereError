@@ -67,7 +67,7 @@ internal static class SensorWire {
                     if(n<0 || n>4096)return null;
                     s.metrics=new Dictionary<string,double>(n);
                     for(int i=0;i<n;i++){
-                        string name=r.ReadString();int scaled=r.ReadInt32();
+                        string name=reader.Metric(r,data,i);int scaled=r.ReadInt32();
                         s.metrics.Add(name,scaled==int.MinValue?r.ReadDouble():scaled/1000.0);
                     }
                     var text=Get(r);

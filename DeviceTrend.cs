@@ -78,7 +78,7 @@ internal sealed class DeviceTrend {
         }
     }
     static int Median(Reading[] rows){return rows.Select(x=>x.value).OrderBy(x=>x).ElementAt(rows.Length/2);}
-    internal static string Report(IEnumerable<Reading> input,DateTime now){
+    internal static string Report(IEnumerable<Reading> input,DateTime now,List<string> warnings=null){
         var units=new Dictionary<string,string>{{"CPU","CPU 温度| °C"},{"GPU","GPU 温度| °C"},{"Battery","电池损耗|%"},{"Commit","内存提交率|%"},{"Fan","风扇| RPM"},{"Clock","显卡频率| MHz"}};
         var rows=input.Where(x=>x.at<=now.Ticks && x.at>=now.AddDays(-14).Ticks && units.ContainsKey(x.kind)).ToArray();
         var b=new StringBuilder("硬件趋势   /   前七天 → 最近七天\r\n");
@@ -95,10 +95,16 @@ internal sealed class DeviceTrend {
             var a=band.Where(x=>x.at<now.AddDays(-7).Ticks).ToArray();
             var z=band.Where(x=>x.at>=now.AddDays(-7).Ticks).ToArray();
             b.AppendLine().AppendLine("中位读数   "+(a.Length==0?"—":Median(a)+label[1])+" → "+(z.Length==0?"—":Median(z)+label[1])+"    样本 "+a.Length+" / "+z.Length);
+            string signal=null;
             if(new[]{a,z}.Any(part=>part.Length<6 || part.Select(x=>x.at/TimeSpan.TicksPerDay).Distinct().Count()<2))b.AppendLine("覆盖不足，暂不判断变化。");
-            else if((g.Key.kind=="CPU" || g.Key.kind=="GPU") && Median(z)-Median(a)>=8)b.AppendLine("同负载区间温度升高，复测时核对环境、通风和频率。");
-            else if(g.Key.kind=="Clock" && Median(z)<Median(a)*.85)b.AppendLine("频率下降，核对电源模式与热限制。");
-            else if(g.Key.kind=="Battery" && Median(z)>Median(a)+2)b.AppendLine("固件报告的损耗升高，请核对满充容量及校准状态。");
+            else if((g.Key.kind=="CPU" || g.Key.kind=="GPU") && Median(z)-Median(a)>=8)signal="同负载区间温度升高，复测时核对环境、通风和频率。";
+            else if(g.Key.kind=="Clock" && Median(z)<Median(a)*.85)signal="频率下降，核对电源模式与热限制。";
+            else if(g.Key.kind=="Battery" && Median(z)>Median(a)+2)signal="固件报告的损耗升高，请核对满充容量及校准状态。";
+            else if(g.Key.kind=="Commit" && Median(z)>=85 && Median(z)-Median(a)>=10)signal="内存提交率上升，请核对后台进程和分页压力。";
+            if(signal!=null){
+                b.AppendLine(signal);
+                if(warnings!=null)warnings.Add("关注　"+id.ToString("00")+" "+label[0]+" · "+signal);
+            }
         }
         return b.AppendLine().Append("约每十分钟复用一次现场读数。按通道分组，优先显示两周覆盖较好的负载区间。固件或传感器变化会影响结果，不能单凭读数判断损坏。").ToString();
     }

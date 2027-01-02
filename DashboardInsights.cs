@@ -38,7 +38,7 @@ internal sealed partial class Dashboard {
         Action<string[],string[]> stats=(labels,numbers)=>{
             for(int k=0;k<3;k++){figures[k].Text=numbers[k];figures[k].Parent.Controls[1].Text=labels[k];}
         };
-        right.Controls.Add(text);right.Controls.Add(scores);right.Controls.Add(heading);
+        right.Controls.Add(new ReportPane(text));right.Controls.Add(scores);right.Controls.Add(heading);
         grid.Controls.Add(left,0,0);grid.Controls.Add(right,1,0);
         var calendar=new Panel{Dock=DockStyle.Fill,BackColor=t.Surface};
         var switcher=Grid(3);switcher.Dock=DockStyle.Top;switcher.AutoSize=false;switcher.Height=48;

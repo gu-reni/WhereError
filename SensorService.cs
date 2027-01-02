@@ -31,7 +31,7 @@ internal sealed class SensorService : ServiceBase {
         stop.Reset();graphicsReady.Reset();
         graphics=new Thread(()=>GraphicsChannel.Serve(GraphicsChannel.Name,stop,graphicsReady,
             new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null),new SecurityIdentifier(WellKnownSidType.LocalServiceSid,null),
-            Hardware.Nvidia.Read)){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Graphics requests"};
+            ReadGraphics)){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Graphics requests"};
         graphics.Start();graphicsReady.WaitOne(1000);
         worker=new Thread(Publish){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="Hardware sensors"};worker.Start();
         storage=new Thread(delegate(){
@@ -149,6 +149,16 @@ internal sealed class SensorService : ServiceBase {
         }
         return new Sample{utc=DateTime.UtcNow.Ticks,metrics=metrics,sensorStatus=string.Join("；",errors)};
     }
+    // Only join a capture already underway. Never wake the device on a timer for NVML.
+    readonly ManualResetEvent captured=new ManualResetEvent(true);
+    void ReadGraphics(Dictionary<string,double> values){
+        if(Hardware.Nvidia.Available)captured.WaitOne(350);
+        Hardware.Nvidia.Read(values);
+    }
+    Sample CaptureShared(Computer pc){
+        captured.Reset();
+        try{return Capture(pc);}finally{captured.Set();}
+    }
     void Publish(){
         try{
             var acl=new MemoryMappedFileSecurity();
@@ -161,7 +171,7 @@ internal sealed class SensorService : ServiceBase {
                     try{
                         computer=Open();sensorKeys=null;
                         do{
-                            var sample=Capture(computer);sample.traffic=lastTraffic;sample.driveStatus=driveStatus;
+                            var sample=CaptureShared(computer);sample.traffic=lastTraffic;sample.driveStatus=driveStatus;
                             foreach(var pair in sample.metrics)if(pair.Key.EndsWith(" | CPU Total Load",StringComparison.OrdinalIgnoreCase)){
                                 Volatile.Write(ref cpuLoad,pair.Value);Interlocked.Exchange(ref cpuAt,sample.utc);break;
                             }
@@ -198,6 +208,27 @@ internal sealed class SensorService : ServiceBase {
             var value=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<TrafficWindow>(text);
             if(text.Length<=16384){priorWindow=value;priorJson=text;}
             return value;
+        }
+        // Match complete length-prefixed UTF-8 keys, never only their position or hash.
+        readonly byte[][] prefixes=new byte[256][];
+        readonly string[] names=new string[256];
+        internal string Metric(BinaryReader input,byte[] packet,int i){
+            if(i>=names.Length)return input.ReadString();
+            var stream=input.BaseStream;
+            int offset=(int)stream.Position+36;
+            var stored=prefixes[i];
+            if(stored!=null && stored.Length<=stream.Length-stream.Position){
+                int j=0;
+                while(j<stored.Length && packet[offset+j]==stored[j])j++;
+                if(j==stored.Length){stream.Position+=j;return names[i];}
+            }
+            string name=input.ReadString();
+            int size=(int)stream.Position+36-offset;
+            if(size<=192){
+                stored=new byte[size];Buffer.BlockCopy(packet,offset,stored,0,size);
+                prefixes[i]=stored;names[i]=name;
+            }
+            return name;
         }
         Sample previous;
         byte[] buffer;

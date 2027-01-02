@@ -97,7 +97,7 @@ internal sealed partial class Dashboard {
                 var tabs=new TabControl{Dock=DockStyle.Fill};
                 var read=new TabPage("阅读视图");read.Controls.Add(new ReportReader(Theme,f.app+" · "+f.kind,text));
                 var raw=new TabPage("完整原文");
-                var box=OutputBox();box.BackColor=Theme.Surface;box.ForeColor=Theme.TextPrimary;box.Text=text;
+                var box=new TextBox{ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,BackColor=Theme.Surface,ForeColor=Theme.TextPrimary,Text=text};
                 raw.Controls.Add(box);tabs.TabPages.Add(read);tabs.TabPages.Add(raw);
                 viewer.Controls.Add(tabs);FadeIn(viewer);viewer.ShowDialog(window);
             }
@@ -153,7 +153,7 @@ internal sealed partial class Dashboard {
         }
         foreach(var choice in new[]{filter,evidence}){choice.FlatStyle=FlatStyle.Flat;choice.BackColor=Theme.SurfaceSub;choice.ForeColor=Theme.TextPrimary;}
         actions.Controls.AddRange(new Control[]{evidence,scene,original,split,hide});
-        pane.Controls.Add(info);pane.Controls.Add(tools);pane.Controls.Add(actions);
+        pane.Controls.Add(new ReportPane(info));pane.Controls.Add(tools);pane.Controls.Add(actions);
         int limit=64;
         var more=new FlatActionButton{Text="加载更早记录"};
         StyleButton(more,false);

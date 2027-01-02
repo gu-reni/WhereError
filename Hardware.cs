@@ -67,6 +67,7 @@ internal static class Hardware {
         [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlDeviceGetUtilizationRates(IntPtr h,out Util util);
         [DllImport("nvml",CallingConvention=CallingConvention.Cdecl)] static extern int nvmlDeviceGetCurrentClocksThrottleReasons(IntPtr h,out ulong reasons);
         static bool tried, reasonSupported=true;
+        internal static bool Available {get{return devices.Count>0;}}
         static SortedDictionary<uint,IntPtr> devices=new SortedDictionary<uint,IntPtr>();
         internal static void Read(Dictionary<string,double> data) {
             try {

@@ -58,7 +58,8 @@ internal sealed partial class Dashboard {
                 data.Load(Recorder.DefaultRoot,64,false);
                 data.HealthEvents(DateTime.UtcNow);
                 new DesktopHistory(Recorder.DefaultRoot,Recorder.Boot()).Include(data);
-                trends=RiskReview.Trends(data.facts.Where(f=>data.Choice(f)!="hide"),DateTime.UtcNow);
+                trends=CheckCenter.Alerts(data.facts.Where(f=>data.Choice(f)!="hide")
+                    .GroupBy(f=>string.IsNullOrEmpty(f.incident)?f.key:f.incident).Select(g=>g.First()).ToArray(),new string[0],DateTime.UtcNow);
                 storage=RiskReview.Storage(Recorder.DefaultRoot);
                 totals=WeekStrip.Counts(data.Groups(false).SelectMany(g=>g).ToArray(),DateTime.Today);
                 return ProblemCard.Build(data,Tracking.Folder,category);

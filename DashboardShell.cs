@@ -44,6 +44,9 @@ internal sealed partial class Dashboard {
         }
         var calendar=new NavButton{Text="稳定性日历",Glyph=UiIcon.History,Name="openInsights",Bounds=new Rectangle(0,385,204,37)};
         calendar.Click+=(o,e)=>OpenInsights();rail.Controls.Add(calendar);
+        var check=new NavButton{Text="电脑体检",Name="openCheck",Glyph=UiIcon.Health,Bounds=new Rectangle(0,425,204,37)};
+        check.Click+=(o,e)=>{using(var win=CheckWindow()){FadeIn(win);win.ShowDialog(this);}};
+        rail.Controls.Add(check);
         var foot=new Panel{Height=170,Dock=DockStyle.Bottom};
         rail.Controls.Add(foot);
         foot.Controls.Add(new Panel{Height=1,Dock=DockStyle.Top,Name="divider"});

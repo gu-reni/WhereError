@@ -139,13 +139,12 @@ internal sealed class DiagnosisView : Panel {
     sealed class EvidenceCard : RoundedPanel {
         readonly bool secondary;
         readonly Label heading;
-        readonly TextBox body;
+        readonly ReportPane body;
         internal string Body {get{return body.Text;}set{body.Text=value;body.Select(0,0);}}
         internal EvidenceCard(bool note){
             secondary=note;
             heading=new Label{Text=note?"证据边界说明":"现场证据",Font=UiTheme.Type(13.5f,true),Dock=DockStyle.Top};
-            body=new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,BorderStyle=BorderStyle.None,
-                ScrollBars=ScrollBars.Vertical,Font=UiTheme.Type(12),TabStop=false};
+            body=new ReportPane();
             Controls.Add(body);Controls.Add(heading);
         }
         internal void Apply(UiTheme t){
